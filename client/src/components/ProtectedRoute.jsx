@@ -1,27 +1,27 @@
-import { BrowserRouter, Routes, Route } from 'react-router-dom'
-import Home from './pages/Home'
-import SignUp from './pages/SignUp'
-import Login from './pages/Login'
-import ProfileSkills from './pages/ProfileSkills'
-import Matches from './pages/Matches'
-import JobDetail from './pages/JobDetail'
-import SavedJobs from './pages/SavedJobs'
-import ProtectedRoute from './components/ProtectedRoute'
+import { useEffect, useState } from 'react'
+import { Navigate } from 'react-router-dom'
+import { getMe } from '../api'
 
-function App() {
-  return (
-    <BrowserRouter>
-      <Routes>
-        <Route path="/" element={<Home />} />
-        <Route path="/signup" element={<SignUp />} />
-        <Route path="/login" element={<Login />} />
-        <Route path="/profile" element={<ProtectedRoute><ProfileSkills /></ProtectedRoute>} />
-        <Route path="/matches" element={<ProtectedRoute><Matches /></ProtectedRoute>} />
-        <Route path="/matches/:id" element={<ProtectedRoute><JobDetail /></ProtectedRoute>} />
-        <Route path="/saved" element={<ProtectedRoute><SavedJobs /></ProtectedRoute>} />
-      </Routes>
-    </BrowserRouter>
-  )
+function ProtectedRoute({ children }) {
+  const [status, setStatus] = useState('checking') // 'checking' | 'authed' | 'unauthed'
+
+  useEffect(() => {
+    let active = true
+    getMe()
+      .then((data) => {
+        if (active) setStatus(data.authenticated ? 'authed' : 'unauthed')
+      })
+      .catch(() => {
+        if (active) setStatus('unauthed')
+      })
+    return () => {
+      active = false
+    }
+  }, [])
+
+  if (status === 'checking') return null
+  if (status === 'unauthed') return <Navigate to="/login" replace />
+  return children
 }
 
-export default App
+export default ProtectedRoute
