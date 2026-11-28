@@ -1,7 +1,7 @@
 import { useRef, useState } from 'react'
 import { Link } from 'react-router-dom'
 import Navbar from '../components/Navbar'
-import { uploadResume } from '../api'
+import { deleteMyData, uploadResume } from '../api'
 
 const SKILL_SUGGESTIONS = [
   { name: 'Typescript', note: 'typed superset of Javascript' },
@@ -20,6 +20,7 @@ function ProfileSkills() {
   const [query, setQuery] = useState('')
   const [resumeFile, setResumeFile] = useState(null)
   const [uploadStatus, setUploadStatus] = useState(null)
+  const [consentChecked, setConsentChecked] = useState(false)
   const fileInputRef = useRef(null)
 
   const suggestions =
@@ -28,6 +29,10 @@ function ProfileSkills() {
       : []
 
   function handleReplaceClick() {
+    if (!consentChecked) {
+      setUploadStatus({ ok: false, error: 'Check the consent box below before uploading.' })
+      return
+    }
     fileInputRef.current?.click()
   }
 
@@ -39,8 +44,19 @@ function ProfileSkills() {
     setUploadStatus('uploading')
 
     try {
-      const result = await uploadResume(file)
+      const result = await uploadResume(file, consentChecked)
       setUploadStatus({ ok: true, characters: result.characters_extracted })
+    } catch (err) {
+      setUploadStatus({ ok: false, error: err.message })
+    }
+  }
+
+  async function handleDeleteData() {
+    setUploadStatus('deleting')
+    try {
+      await deleteMyData()
+      setResumeFile(null)
+      setUploadStatus(null)
     } catch (err) {
       setUploadStatus({ ok: false, error: err.message })
     }
@@ -83,7 +99,7 @@ function ProfileSkills() {
                 display: 'flex',
                 justifyContent: 'space-between',
                 alignItems: 'center',
-                marginBottom: 'var(--space-md)',
+                marginBottom: 'var(--space-sm)',
               }}
             >
               <div>
@@ -102,9 +118,32 @@ function ProfileSkills() {
               />
             </div>
 
+            <label style={{ display: 'flex', alignItems: 'flex-start', gap: 8, fontSize: 'var(--font-size-xs)', color: 'var(--color-text-muted)', marginBottom: 'var(--space-sm)', cursor: 'pointer' }}>
+              <input
+                type="checkbox"
+                checked={consentChecked}
+                onChange={(e) => setConsentChecked(e.target.checked)}
+                style={{ marginTop: 2 }}
+              />
+              I consent to SkillMesh storing the text extracted from my CV, used only to generate job matches. I
+              can delete it at any time below.
+            </label>
+
+            <span
+              onClick={handleDeleteData}
+              style={{ color: 'var(--color-danger)', fontSize: 'var(--font-size-xs)', cursor: 'pointer', display: 'inline-block', marginBottom: 'var(--space-md)' }}
+            >
+              Delete my uploaded CV data
+            </span>
+
             {uploadStatus === 'uploading' && (
               <p style={{ fontSize: 'var(--font-size-sm)', color: 'var(--color-text-muted)', marginBottom: 'var(--space-md)' }}>
                 Uploading and extracting text…
+              </p>
+            )}
+            {uploadStatus === 'deleting' && (
+              <p style={{ fontSize: 'var(--font-size-sm)', color: 'var(--color-text-muted)', marginBottom: 'var(--space-md)' }}>
+                Deleting your stored CV data…
               </p>
             )}
             {uploadStatus && uploadStatus.ok === true && (

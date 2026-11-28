@@ -6,18 +6,20 @@ from datetime import datetime
 import pdfplumber
 from authlib.integrations.starlette_client import OAuth
 from docx import Document
-from fastapi import FastAPI, File, HTTPException, Request, UploadFile
+from fastapi import Depends, FastAPI, File, Form, HTTPException, Request, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
 from sqlalchemy import (
     Column,
     DateTime,
+    Float,
     ForeignKey,
     Integer,
     String,
+    Table,
     Text,
     create_engine,
 )
-from sqlalchemy.orm import declarative_base, sessionmaker
+from sqlalchemy.orm import declarative_base, relationship, sessionmaker
 from starlette.middleware.sessions import SessionMiddleware
 from starlette.responses import RedirectResponse
 
@@ -48,7 +50,54 @@ class CVUpload(Base):
     user_id = Column(Integer, ForeignKey("users.id"), nullable=False)
     filename = Column(String, nullable=False)
     raw_text = Column(Text, nullable=False)
+    consent_given = Column(DateTime, nullable=True)
     created_at = Column(DateTime, default=datetime.utcnow)
+
+
+cv_skills = Table(
+    "cv_skills",
+    Base.metadata,
+    Column("cv_upload_id", Integer, ForeignKey("cv_uploads.id"), primary_key=True),
+    Column("skill_id", Integer, ForeignKey("skills.id"), primary_key=True),
+)
+
+job_skills = Table(
+    "job_skills",
+    Base.metadata,
+    Column("job_id", Integer, ForeignKey("jobs.id"), primary_key=True),
+    Column("skill_id", Integer, ForeignKey("skills.id"), primary_key=True),
+    Column("required", Integer, default=1),
+)
+
+
+class Skill(Base):
+    __tablename__ = "skills"
+    id = Column(Integer, primary_key=True)
+    name = Column(String, unique=True, nullable=False)
+    esco_id = Column(String, nullable=True)
+
+
+class Job(Base):
+    __tablename__ = "jobs"
+    id = Column(Integer, primary_key=True)
+    external_id = Column(String, unique=True, nullable=True)
+    source = Column(String, nullable=False)
+    title = Column(String, nullable=False)
+    company = Column(String, nullable=True)
+    location = Column(String, nullable=True)
+    description = Column(Text, nullable=True)
+    last_refreshed = Column(DateTime, default=datetime.utcnow)
+    skills = relationship("Skill", secondary=job_skills)
+
+
+class Match(Base):
+    __tablename__ = "matches"
+    id = Column(Integer, primary_key=True)
+    cv_upload_id = Column(Integer, ForeignKey("cv_uploads.id"), nullable=False)
+    job_id = Column(Integer, ForeignKey("jobs.id"), nullable=False)
+    score = Column(Float, nullable=False)
+    missing_skills = Column(Text, nullable=True)
+    computed_at = Column(DateTime, default=datetime.utcnow)
 
 
 Base.metadata.create_all(engine)
@@ -78,6 +127,20 @@ if GOOGLE_CLIENT_ID:
         server_metadata_url="https://accounts.google.com/.well-known/openid-configuration",
         client_kwargs={"scope": "openid email profile"},
     )
+
+
+def get_current_user(request: Request) -> User:
+    user_id = request.session.get("user_id")
+    if not user_id:
+        raise HTTPException(status_code=401, detail="Not signed in")
+
+    db = SessionLocal()
+    user = db.query(User).filter(User.id == user_id).first()
+    db.close()
+
+    if not user:
+        raise HTTPException(status_code=401, detail="Not signed in")
+    return user
 
 
 @app.get("/")
@@ -149,10 +212,15 @@ def extract_text_from_docx(file_bytes: bytes) -> str:
 
 
 @app.post("/api/cv/upload")
-async def upload_cv(request: Request, file: UploadFile = File(...)):  # noqa: B008
-    user_id = request.session.get("user_id")
-    if not user_id:
-        raise HTTPException(status_code=401, detail="Sign in before uploading a CV")
+async def upload_cv(
+    file: UploadFile = File(...),  # noqa: B008
+    consent: str = Form(...),  # noqa: B008
+    current_user: User = Depends(get_current_user),  # noqa: B008
+):
+    if consent.lower() not in ("true", "on", "yes", "1"):
+        raise HTTPException(
+            status_code=400, detail="Consent is required to upload a CV"
+        )
 
     filename = file.filename or ""
     lower_name = filename.lower()
@@ -163,13 +231,22 @@ async def upload_cv(request: Request, file: UploadFile = File(...)):  # noqa: B0
     elif lower_name.endswith(".docx"):
         raw_text = extract_text_from_docx(file_bytes)
     else:
-        raise HTTPException(status_code=400, detail="Only .pdf and .docx files are supported")
+        raise HTTPException(
+            status_code=400, detail="Only .pdf and .docx files are supported"
+        )
 
     if not raw_text.strip():
-        raise HTTPException(status_code=422, detail="No readable text found in this file")
+        raise HTTPException(
+            status_code=422, detail="No readable text found in this file"
+        )
 
     db = SessionLocal()
-    cv_upload = CVUpload(user_id=user_id, filename=filename, raw_text=raw_text)
+    cv_upload = CVUpload(
+        user_id=current_user.id,
+        filename=filename,
+        raw_text=raw_text,
+        consent_given=datetime.utcnow(),
+    )
     db.add(cv_upload)
     db.commit()
     db.refresh(cv_upload)
@@ -180,3 +257,12 @@ async def upload_cv(request: Request, file: UploadFile = File(...)):  # noqa: B0
         "filename": cv_upload.filename,
         "characters_extracted": len(raw_text),
     }
+
+
+@app.delete("/api/cv/delete")
+def delete_cv(current_user: User = Depends(get_current_user)):  # noqa: B008
+    db = SessionLocal()
+    deleted = db.query(CVUpload).filter(CVUpload.user_id == current_user.id).delete()
+    db.commit()
+    db.close()
+    return {"deleted": deleted > 0}

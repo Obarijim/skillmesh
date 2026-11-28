@@ -23,11 +23,16 @@ export function startAnonymousSession() {
   return request('/auth/session', { method: 'POST' })
 }
 
-export function uploadResume(file) {
+export function uploadResume(file, consent) {
   const formData = new FormData()
   formData.append('file', file)
+  formData.append('consent', consent ? 'true' : 'false')
   return request('/api/cv/upload', {
     method: 'POST',
     body: formData,
   })
+}
+
+export function deleteMyData() {
+  return request('/api/cv/delete', { method: 'DELETE' })
 }
