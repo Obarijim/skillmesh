@@ -18,6 +18,7 @@ from sqlalchemy import (
     Table,
     Text,
     create_engine,
+    text,
 )
 from sqlalchemy.orm import declarative_base, relationship, sessionmaker
 from starlette.middleware.sessions import SessionMiddleware
@@ -101,6 +102,19 @@ class Match(Base):
 
 
 Base.metadata.create_all(engine)
+
+# Lightweight stand-in for a real migration tool: create_all only builds
+# brand-new tables, it never alters an existing one. Any column added to an
+# already-existing table needs its own guarded, idempotent ALTER TABLE here.
+# This only runs against the real Postgres database, never local SQLite.
+if engine.dialect.name == "postgresql":
+    with engine.begin() as conn:
+        conn.execute(
+            text(
+                "ALTER TABLE cv_uploads "
+                "ADD COLUMN IF NOT EXISTS consent_given TIMESTAMP"
+            )
+        )
 
 app = FastAPI()
 
