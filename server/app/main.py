@@ -33,6 +33,11 @@ GOOGLE_CLIENT_SECRET = os.environ.get("GOOGLE_CLIENT_SECRET")
 FRONTEND_URL = os.environ.get("FRONTEND_URL", "http://localhost:5173")
 ENV = os.environ.get("ENV", "development")
 
+REDACTED_RAW_TEXT_PLACEHOLDER = (
+    "[CV text processed for skill extraction; "
+    "not retained per data-minimization policy]"
+)
+
 engine = create_engine(DATABASE_URL)
 SessionLocal = sessionmaker(bind=engine)
 Base = declarative_base()
@@ -280,13 +285,17 @@ async def upload_cv(
             ),
         )
 
+    # raw_text is used here, in memory, to find the candidate's skills...
     skill_names = extract_skills(raw_text)
 
     db = SessionLocal()
     cv_upload = CVUpload(
         user_id=current_user.id,
         filename=filename,
-        raw_text=raw_text,
+        # ...but the real extracted text is never written to the database.
+        # GDPR data-minimization: only the structured skill profile below is
+        # kept long-term, not the raw CV content itself.
+        raw_text=REDACTED_RAW_TEXT_PLACEHOLDER,
         consent_given=datetime.utcnow(),
     )
 
