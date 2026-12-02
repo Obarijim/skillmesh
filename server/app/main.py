@@ -4,7 +4,6 @@ import uuid
 from datetime import datetime
 
 import pdfplumber
-from app.skill_extraction import extract_skills
 from authlib.integrations.starlette_client import OAuth
 from docx import Document
 from fastapi import Depends, FastAPI, File, Form, HTTPException, Request, UploadFile
@@ -24,6 +23,8 @@ from sqlalchemy import (
 from sqlalchemy.orm import declarative_base, relationship, sessionmaker
 from starlette.middleware.sessions import SessionMiddleware
 from starlette.responses import RedirectResponse
+
+from app.skill_extraction import extract_skills
 
 DATABASE_URL = os.environ.get("DATABASE_URL", "sqlite:///./test.db")
 SESSION_SECRET = os.environ.get("SESSION_SECRET", "dev-only-secret-change-me")

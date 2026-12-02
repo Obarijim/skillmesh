@@ -3,9 +3,8 @@ import sys
 import pdfplumber
 import spacy
 from docx import Document
-from spacy.matcher import PhraseMatcher
-
 from skills_list import SKILLS
+from spacy.matcher import PhraseMatcher
 
 
 def extract_text_from_pdf(path):
