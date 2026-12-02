@@ -88,7 +88,7 @@ function ProfileSkills() {
             }}
           >
             <div style={{ display: 'flex', justifyContent: 'space-between', marginBottom: 'var(--space-sm)' }}>
-              <strong>Resume</strong>
+              <strong>Resume Docx or Pdf files only</strong>
               <span className="label-mono">Parsed &middot; 4 skills</span>
             </div>
             <div

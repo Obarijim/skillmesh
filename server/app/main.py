@@ -4,6 +4,7 @@ import uuid
 from datetime import datetime
 
 import pdfplumber
+from app.skill_extraction import extract_skills
 from authlib.integrations.starlette_client import OAuth
 from docx import Document
 from fastapi import Depends, FastAPI, File, Form, HTTPException, Request, UploadFile
@@ -53,6 +54,7 @@ class CVUpload(Base):
     raw_text = Column(Text, nullable=False)
     consent_given = Column(DateTime, nullable=True)
     created_at = Column(DateTime, default=datetime.utcnow)
+    skills = relationship("Skill", secondary="cv_skills")
 
 
 cv_skills = Table(
@@ -225,6 +227,20 @@ def extract_text_from_docx(file_bytes: bytes) -> str:
     return "\n".join(paragraph.text for paragraph in document.paragraphs)
 
 
+CV_SECTION_KEYWORDS = [
+    "experience", "education", "skills", "profile", "summary",
+    "projects", "certifications", "employment", "objective",
+    "work history", "qualifications", "references",
+]
+
+
+def looks_like_cv(content: str) -> bool:
+    if len(content.strip()) < 200:
+        return False
+    lower_content = content.lower()
+    return any(keyword in lower_content for keyword in CV_SECTION_KEYWORDS)
+
+
 @app.post("/api/cv/upload")
 async def upload_cv(
     file: UploadFile = File(...),  # noqa: B008
@@ -254,6 +270,17 @@ async def upload_cv(
             status_code=422, detail="No readable text found in this file"
         )
 
+    if not looks_like_cv(raw_text):
+        raise HTTPException(
+            status_code=422,
+            detail=(
+                "This doesn't look like a CV/resume. "
+                "Please upload your actual CV."
+            ),
+        )
+
+    skill_names = extract_skills(raw_text)
+
     db = SessionLocal()
     cv_upload = CVUpload(
         user_id=current_user.id,
@@ -261,6 +288,17 @@ async def upload_cv(
         raw_text=raw_text,
         consent_given=datetime.utcnow(),
     )
+
+    skill_rows = []
+    for name in skill_names:
+        skill = db.query(Skill).filter(Skill.name == name).first()
+        if not skill:
+            skill = Skill(name=name)
+            db.add(skill)
+            db.flush()
+        skill_rows.append(skill)
+    cv_upload.skills = skill_rows
+
     db.add(cv_upload)
     db.commit()
     db.refresh(cv_upload)
@@ -270,6 +308,7 @@ async def upload_cv(
         "id": cv_upload.id,
         "filename": cv_upload.filename,
         "characters_extracted": len(raw_text),
+        "skills": skill_names,
     }
 
 

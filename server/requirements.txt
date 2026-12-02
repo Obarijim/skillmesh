@@ -25,3 +25,4 @@ itsdangerous
 pdfplumber
 python-docx
 python-multipart
+spacy==3.8.2
