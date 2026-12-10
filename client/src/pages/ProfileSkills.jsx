@@ -1,27 +1,40 @@
-import { useRef, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { Link } from 'react-router-dom'
 import Navbar from '../components/Navbar'
-import { deleteMyData, uploadResume } from '../api'
+import { deleteMyData, getProfile, uploadResume } from '../api'
 
 const SKILL_SUGGESTIONS = [
   { name: 'Typescript', note: 'typed superset of Javascript' },
   { name: 'Type hinting (Python)', note: 'different ecosystem' },
 ]
 const QUICK_ADD = ['Git', 'Tailwind CSS', 'Next.js']
-const RESUME_SKILLS = [
-  { name: 'Javascript', level: 'strong', pct: 90 },
-  { name: 'React', level: 'working', pct: 60 },
-  { name: 'HTML', level: 'advanced', pct: 80 },
-  { name: 'CSS', level: 'advanced', pct: 80 },
-]
 
 // Screen 04 — Profile, skills
+//
+// The "Add a skill" search box and QUICK_ADD chips below are still
+// decorative/local-only, same as before - there is no backend endpoint to
+// manually add a skill outside of what gets extracted from an uploaded
+// resume, so typing or clicking those doesn't persist anything yet.
 function ProfileSkills() {
   const [query, setQuery] = useState('')
   const [resumeFile, setResumeFile] = useState(null)
   const [uploadStatus, setUploadStatus] = useState(null)
   const [consentChecked, setConsentChecked] = useState(false)
+  const [profile, setProfile] = useState(null)
+  const [profileLoading, setProfileLoading] = useState(true)
   const fileInputRef = useRef(null)
+
+  function refreshProfile() {
+    setProfileLoading(true)
+    getProfile()
+      .then((data) => setProfile(data))
+      .catch(() => setProfile(null))
+      .finally(() => setProfileLoading(false))
+  }
+
+  useEffect(() => {
+    refreshProfile()
+  }, [])
 
   const suggestions =
     query.trim().length > 0
@@ -46,6 +59,7 @@ function ProfileSkills() {
     try {
       const result = await uploadResume(file, consentChecked)
       setUploadStatus({ ok: true, characters: result.characters_extracted })
+      refreshProfile()
     } catch (err) {
       setUploadStatus({ ok: false, error: err.message })
     }
@@ -57,13 +71,20 @@ function ProfileSkills() {
       await deleteMyData()
       setResumeFile(null)
       setUploadStatus(null)
+      refreshProfile()
     } catch (err) {
       setUploadStatus({ ok: false, error: err.message })
     }
   }
 
-  const displayName = resumeFile ? resumeFile.name : 'reyes_juan_cv.pdf'
-  const displaySize = resumeFile ? `${Math.max(1, Math.round(resumeFile.size / 1024))} KB` : '184 KB'
+  const hasCv = profile?.has_cv || false
+  const skills = profile?.skills || []
+  const displayName = profile?.filename || resumeFile?.name || 'No resume uploaded yet'
+  const parsedBadge = profileLoading
+    ? 'Loading…'
+    : hasCv
+      ? `Parsed · ${skills.length} skill${skills.length === 1 ? '' : 's'}`
+      : 'No resume parsed yet'
 
   return (
     <>
@@ -89,7 +110,7 @@ function ProfileSkills() {
           >
             <div style={{ display: 'flex', justifyContent: 'space-between', marginBottom: 'var(--space-sm)' }}>
               <strong>Resume Docx or Pdf files only</strong>
-              <span className="label-mono">Parsed &middot; 4 skills</span>
+              <span className="label-mono">{parsedBadge}</span>
             </div>
             <div
               style={{
@@ -104,10 +125,14 @@ function ProfileSkills() {
             >
               <div>
                 <div style={{ fontWeight: 600 }}>{displayName}</div>
-                <div style={{ fontSize: 'var(--font-size-xs)', color: 'var(--color-text-muted)' }}>{displaySize}</div>
+                {profile?.uploaded_at && (
+                  <div style={{ fontSize: 'var(--font-size-xs)', color: 'var(--color-text-muted)' }}>
+                    uploaded {new Date(profile.uploaded_at).toLocaleDateString()}
+                  </div>
+                )}
               </div>
               <span onClick={handleReplaceClick} style={{ color: 'var(--color-primary)', fontSize: 'var(--font-size-sm)', cursor: 'pointer' }}>
-                {resumeFile ? 'Replace' : 'Upload'}
+                {hasCv || resumeFile ? 'Replace' : 'Upload'}
               </span>
               <input
                 ref={fileInputRef}
@@ -148,8 +173,8 @@ function ProfileSkills() {
             )}
             {uploadStatus && uploadStatus.ok === true && (
               <p style={{ fontSize: 'var(--font-size-sm)', color: 'var(--color-primary)', marginBottom: 'var(--space-md)' }}>
-                Resume processed — {uploadStatus.characters} characters of text extracted and stored. (Skill
-                extraction from this text arrives in Week 4 — the panel on the right is still example data.)
+                Resume processed — {uploadStatus.characters} characters of text extracted. Your skills list on the
+                right has been updated.
               </p>
             )}
             {uploadStatus && uploadStatus.ok === false && (
@@ -228,32 +253,32 @@ function ProfileSkills() {
             >
               <strong>Skills read from your resume</strong>
               <p style={{ fontSize: 'var(--font-size-xs)', color: 'var(--color-text-muted)', marginTop: 2 }}>
-                Adjust any level we got wrong.
+                {hasCv
+                  ? 'Extracted automatically when you uploaded your resume.'
+                  : 'Upload a resume to the left to see your extracted skills here.'}
               </p>
-              {RESUME_SKILLS.map((s) => (
-                <div key={s.name} style={{ margin: '10px 0' }}>
-                  <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: 'var(--font-size-sm)', marginBottom: 4 }}>
-                    <span style={{ fontWeight: 600 }}>{s.name}</span>
-                    <span className="label-mono" style={{ color: 'var(--color-text-muted)' }}>{s.level}</span>
-                  </div>
-                  <div style={{ height: 6, backgroundColor: 'var(--color-border)', borderRadius: 3 }}>
-                    <div style={{ width: `${s.pct}%`, height: '100%', backgroundColor: 'var(--color-primary)', borderRadius: 3 }} />
-                  </div>
+              {hasCv && skills.length > 0 && (
+                <div style={{ display: 'flex', flexWrap: 'wrap', gap: 'var(--space-sm)', marginTop: 'var(--space-sm)' }}>
+                  {skills.map((skill) => (
+                    <span
+                      key={skill}
+                      style={{
+                        padding: '4px 12px',
+                        borderRadius: 999,
+                        border: '1px solid var(--color-border)',
+                        fontSize: 'var(--font-size-sm)',
+                      }}
+                    >
+                      {skill}
+                    </span>
+                  ))}
                 </div>
-              ))}
-              <div
-                style={{
-                  marginTop: 'var(--space-md)',
-                  padding: 'var(--space-md)',
-                  backgroundColor: 'var(--color-bg-subtle)',
-                  borderRadius: 'var(--radius-sm)',
-                  fontSize: 'var(--font-size-sm)',
-                  color: 'var(--color-text-muted)',
-                }}
-              >
-                Four skills is enough to match on. We expand each one to the technologies it implies, so you'll
-                still surface for roles that name Typescript or Vue.
-              </div>
+              )}
+              {hasCv && skills.length === 0 && (
+                <p style={{ fontSize: 'var(--font-size-sm)', color: 'var(--color-text-muted)' }}>
+                  No recognisable skills were found in that resume.
+                </p>
+              )}
             </div>
 
             <div
@@ -294,7 +319,6 @@ function ProfileSkills() {
                     Find matches
                   </button>
                 </Link>
-                <span className="label-mono" style={{ color: 'var(--color-text-muted)' }}>1,284 IT postings indexed</span>
               </div>
             </div>
           </aside>
