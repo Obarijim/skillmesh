@@ -15,13 +15,6 @@ from sqlalchemy import (
 )
 from sqlalchemy.orm import declarative_base, relationship, sessionmaker
 
-# This module holds every SQLAlchemy model, table, and the database engine
-# itself. It used to live inline in app/main.py, but Day 10 needed
-# app/matching.py AND app/main.py to both import the same models - main.py
-# importing from matching.py while matching.py imported from main.py would
-# have been a circular import. Pulling the models out into their own module
-# that neither main.py nor matching.py "owns" fixes that cleanly.
-
 DATABASE_URL = os.environ.get("DATABASE_URL", "sqlite:///./test.db")
 
 engine = create_engine(DATABASE_URL)
@@ -82,6 +75,7 @@ class Job(Base):
     company = Column(String, nullable=True)
     location = Column(String, nullable=True)
     description = Column(Text, nullable=True)
+    apply_link = Column(String, nullable=True)
     last_refreshed = Column(DateTime, default=datetime.utcnow)
     skills = relationship("Skill", secondary=job_skills)
 
@@ -106,10 +100,6 @@ class SavedJob(Base):
 
 Base.metadata.create_all(engine)
 
-# Lightweight stand-in for a real migration tool: create_all only builds
-# brand-new tables, it never alters an existing one. Any column added to an
-# already-existing table needs its own guarded, idempotent ALTER TABLE here.
-# This only runs against the real Postgres database, never local SQLite.
 if engine.dialect.name == "postgresql":
     with engine.begin() as conn:
         conn.execute(
@@ -122,5 +112,11 @@ if engine.dialect.name == "postgresql":
             text(
                 "ALTER TABLE users "
                 "ADD COLUMN IF NOT EXISTS name VARCHAR"
+            )
+        )
+        conn.execute(
+            text(
+                "ALTER TABLE jobs "
+                "ADD COLUMN IF NOT EXISTS apply_link VARCHAR"
             )
         )

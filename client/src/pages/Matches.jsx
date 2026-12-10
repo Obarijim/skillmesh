@@ -12,16 +12,8 @@ const MIN_SCORE_OPTIONS = [
 
 const PAGE_SIZE = 15
 
-// Screen 05 — Matches
-//
-// Location is filtered client-side against the already-fetched list, since
-// the backend has no separate location-filter parameter - only min_score,
-// q (title text) and limit. There's also only one real sort order
-// (descending by compatibility, which the backend always applies), so the
-// old decorative "Sort: relevance" pill is gone rather than pretending
-// there's a choice. "isNew" and per-job pay were mockup-only fields with no
-// backend source, so both are dropped; the colored exact/near/missing skill
-// tags are replaced with the real missing_skills list the backend computes.
+const ROW_GRID_COLUMNS = 'minmax(0, 2.1fr) minmax(0, 1.6fr) 150px 100px'
+
 function Matches() {
   const [minScore, setMinScore] = useState(0)
   const [locationFilter, setLocationFilter] = useState('')
@@ -65,8 +57,6 @@ function Matches() {
       )
     : matches
 
-  // Reset to page 1 whenever the filters change the underlying list, so the
-  // user never lands on a now-empty page 4 after narrowing their filters.
   useEffect(() => {
     setPage(1)
   }, [minScore, locationFilter])
@@ -105,17 +95,39 @@ function Matches() {
             <p style={{ color: 'var(--color-text-muted)' }}>Ranked by compatibility with your uploaded resume.</p>
           </div>
           <div style={{ display: 'flex', gap: 'var(--space-sm)', alignItems: 'center' }}>
-            <input
-              value={locationFilter}
-              onChange={(e) => setLocationFilter(e.target.value)}
-              placeholder="Filter by location"
+            <div
               style={{
-                padding: '6px 14px',
-                borderRadius: 'var(--radius-sm)',
+                display: 'flex',
+                alignItems: 'center',
                 border: '1px solid var(--color-border)',
-                fontSize: 'var(--font-size-sm)',
+                borderRadius: 'var(--radius-sm)',
+                overflow: 'hidden',
               }}
-            />
+            >
+              <span
+                title="All current postings are United States-based; this isn't editable."
+                style={{
+                  padding: '6px 10px',
+                  fontSize: 'var(--font-size-sm)',
+                  color: 'var(--color-text-muted)',
+                  backgroundColor: 'var(--color-bg-subtle)',
+                  borderRight: '1px solid var(--color-border)',
+                  whiteSpace: 'nowrap',
+                }}
+              >
+                United States
+              </span>
+              <input
+                value={locationFilter}
+                onChange={(e) => setLocationFilter(e.target.value)}
+                placeholder="State or city, e.g. Washington, DC"
+                style={{
+                  padding: '6px 14px',
+                  border: 'none',
+                  fontSize: 'var(--font-size-sm)',
+                }}
+              />
+            </div>
             <select
               value={minScore}
               onChange={(e) => setMinScore(Number(e.target.value))}
@@ -167,6 +179,7 @@ function Matches() {
               backgroundColor: 'var(--color-bg)',
               border: '1px solid var(--color-border)',
               borderRadius: 'var(--radius)',
+              overflow: 'hidden',
             }}
           >
             {visibleMatches.length === 0 && (
@@ -174,31 +187,50 @@ function Matches() {
                 No matches found with these filters.
               </p>
             )}
+
+            {visibleMatches.length > 0 && (
+              <div
+                style={{
+                  display: 'grid',
+                  gridTemplateColumns: ROW_GRID_COLUMNS,
+                  gap: 'var(--space-md)',
+                  padding: '10px var(--space-lg)',
+                  borderBottom: '1px solid var(--color-border)',
+                  backgroundColor: 'var(--color-bg-subtle)',
+                }}
+                className="label-mono"
+              >
+                <span>Role</span>
+                <span>Missing skills</span>
+                <span>Compatibility</span>
+                <span style={{ textAlign: 'right' }}>Actions</span>
+              </div>
+            )}
+
             {pageMatches.map((job, i) => (
               <div
                 key={job.job_id}
                 style={{
-                  display: 'flex',
-                  justifyContent: 'space-between',
+                  display: 'grid',
+                  gridTemplateColumns: ROW_GRID_COLUMNS,
                   alignItems: 'center',
-                  padding: 'var(--space-lg)',
-                  flexWrap: 'wrap',
                   gap: 'var(--space-md)',
+                  padding: 'var(--space-lg)',
                   borderBottom: i < pageMatches.length - 1 ? '1px solid var(--color-border)' : 'none',
                 }}
               >
-                <div>
+                <div style={{ minWidth: 0 }}>
                   <strong>{job.title}</strong>
                   <div style={{ color: 'var(--color-text-muted)', fontSize: 'var(--font-size-sm)' }}>
                     {job.company || 'Company not listed'} &middot; {job.location || 'Location not listed'}
                   </div>
                 </div>
 
-                <div style={{ maxWidth: 260, fontSize: 'var(--font-size-xs)', color: 'var(--color-text-muted)' }}>
+                <div style={{ fontSize: 'var(--font-size-xs)', color: 'var(--color-text-muted)', minWidth: 0 }}>
                   {job.missing_skills.length > 0 ? `Missing: ${job.missing_skills.join(', ')}` : 'All required skills covered'}
                 </div>
 
-                <div style={{ display: 'flex', alignItems: 'center', gap: 'var(--space-sm)', width: 140 }}>
+                <div style={{ display: 'flex', alignItems: 'center', gap: 'var(--space-sm)' }}>
                   <div style={{ flex: 1, height: 6, backgroundColor: 'var(--color-border)', borderRadius: 3 }}>
                     <div
                       style={{
@@ -209,10 +241,10 @@ function Matches() {
                       }}
                     />
                   </div>
-                  <strong>{job.compatibility_percent}</strong>
+                  <strong style={{ width: 36, textAlign: 'right' }}>{job.compatibility_percent}</strong>
                 </div>
 
-                <div style={{ display: 'flex', gap: 'var(--space-md)', fontSize: 'var(--font-size-sm)' }}>
+                <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'flex-end', gap: 6, fontSize: 'var(--font-size-sm)' }}>
                   <span
                     onClick={() => handleToggleSave(job.job_id, job.is_saved)}
                     style={{

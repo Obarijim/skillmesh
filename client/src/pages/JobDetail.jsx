@@ -3,14 +3,6 @@ import { useParams, Link } from 'react-router-dom'
 import Navbar from '../components/Navbar'
 import { getJobDetail, getMatches, saveJob, unsaveJob } from '../api'
 
-// Screen 06 — Job detail, "why this matched you"
-//
-// The old per-skill similarity table (with invented 0.00-1.00 "sim" values)
-// is gone - the backend only returns required_skills, nice_to_have_skills,
-// and missing_skills, not a per-skill similarity number, so showing one
-// would mean making it up. Same for the fixed "Keyword 57%" comparison box
-// and the fake "Internship / Students welcome / Posted 3 days ago" pills -
-// none of that is stored anywhere, so it's dropped rather than faked.
 const SIDEBAR_PAGE_SIZE = 10
 
 function JobDetail() {
@@ -18,7 +10,7 @@ function JobDetail() {
   const [job, setJob] = useState(null)
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState(null)
-  const [sidebarMatches, setSidebarMatches] = useState(null) // null = loading, or no CV
+  const [sidebarMatches, setSidebarMatches] = useState(null)
   const [sidebarPage, setSidebarPage] = useState(1)
 
   useEffect(() => {
@@ -232,6 +224,11 @@ function JobDetail() {
                   <span style={{ fontSize: 'var(--font-size-sm)' }}>%</span>
                 </div>
                 <div className="label-mono">Compatibility</div>
+                <p style={{ fontSize: 'var(--font-size-sm)', color: 'var(--color-text-muted)', margin: '6px 0 0' }}>
+                  {missingSet.size > 0
+                    ? `Missing skills/tech stack for this role: ${Array.from(missingSet).join(', ')}`
+                    : 'You have no missing skills for this role.'}
+                </p>
               </div>
             ) : (
               <p style={{ color: 'var(--color-text-muted)', fontSize: 'var(--font-size-sm)', margin: 0 }}>
@@ -245,21 +242,32 @@ function JobDetail() {
           </div>
 
           <div style={{ backgroundColor: 'var(--color-bg)', border: '1px solid var(--color-border)', borderRadius: 'var(--radius)', padding: 'var(--space-lg)' }}>
-            <strong>Skills for this role</strong>
-            <p style={{ color: 'var(--color-text-muted)', fontSize: 'var(--font-size-sm)' }}>
-              {job.match
-                ? 'Skills crossed out are the ones your resume is missing.'
-                : 'Upload a resume to see which of these you already cover.'}
-            </p>
-
             <SkillGroup label="Required" skills={job.required_skills} missingSet={missingSet} neutral={!job.match} />
             <SkillGroup label="Nice to have" skills={job.nice_to_have_skills} missingSet={missingSet} neutral={!job.match} />
 
-            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginTop: 'var(--space-lg)', flexWrap: 'wrap', gap: 'var(--space-md)' }}>
-              <div style={{ display: 'flex', gap: 'var(--space-md)' }}>
+            <div style={{ display: 'flex', gap: 'var(--space-md)', marginTop: 'var(--space-lg)', flexWrap: 'wrap' }}>
+              {job.apply_link ? (
+                <a
+                  href={job.apply_link}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  style={{
+                    backgroundColor: 'var(--color-primary)',
+                    color: 'white',
+                    border: 'none',
+                    padding: '10px 20px',
+                    borderRadius: 'var(--radius-sm)',
+                    fontWeight: 600,
+                    textDecoration: 'none',
+                    display: 'inline-block',
+                  }}
+                >
+                  Apply
+                </a>
+              ) : (
                 <button
                   disabled
-                  title="Applying isn't available yet - no apply link is stored for this posting"
+                  title="No apply link was stored for this posting"
                   style={{
                     backgroundColor: 'var(--color-border)',
                     color: 'var(--color-text-muted)',
@@ -272,26 +280,21 @@ function JobDetail() {
                 >
                   Apply
                 </button>
-                <button
-                  onClick={handleToggleSave}
-                  style={{
-                    backgroundColor: job.is_saved ? 'var(--color-primary)' : 'var(--color-bg)',
-                    border: '1px solid var(--color-border)',
-                    color: job.is_saved ? 'white' : 'var(--color-text-muted)',
-                    padding: '10px 20px',
-                    borderRadius: 'var(--radius-sm)',
-                    fontWeight: job.is_saved ? 600 : 400,
-                    cursor: 'pointer',
-                  }}
-                >
-                  {job.is_saved ? 'Saved' : 'Save'}
-                </button>
-              </div>
-              {job.match && missingSet.size > 0 && (
-                <span style={{ fontSize: 'var(--font-size-sm)', color: 'var(--color-text-muted)' }}>
-                  Missing: {Array.from(missingSet).join(', ')}
-                </span>
               )}
+              <button
+                onClick={handleToggleSave}
+                style={{
+                  backgroundColor: job.is_saved ? 'var(--color-primary)' : 'var(--color-bg)',
+                  border: '1px solid var(--color-border)',
+                  color: job.is_saved ? 'white' : 'var(--color-text-muted)',
+                  padding: '10px 20px',
+                  borderRadius: 'var(--radius-sm)',
+                  fontWeight: job.is_saved ? 600 : 400,
+                  cursor: 'pointer',
+                }}
+              >
+                {job.is_saved ? 'Saved' : 'Save'}
+              </button>
             </div>
           </div>
         </section>

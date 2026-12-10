@@ -21,7 +21,7 @@ from starlette.middleware.sessions import SessionMiddleware
 from starlette.responses import RedirectResponse
 
 from app.matching import get_job_skills_with_requirement, get_or_create_match
-from app.models import CVUpload, Job, SavedJob, SessionLocal, Skill, User
+from app.models import CVUpload, Job, Match, SavedJob, SessionLocal, Skill, User, cv_skills
 from app.skill_extraction import extract_skills
 
 SESSION_SECRET = os.environ.get("SESSION_SECRET", "dev-only-secret-change-me")
@@ -109,8 +109,6 @@ async def google_callback(request: Request):
         db.commit()
         db.refresh(user)
     elif userinfo.get("name") and user.name != userinfo.get("name"):
-        # Keep the stored name in sync with Google's, and backfill it for
-        # users created before this column existed.
         user.name = userinfo.get("name")
         db.commit()
         db.refresh(user)
@@ -206,16 +204,12 @@ async def upload_cv(
             ),
         )
 
-    # raw_text is used here, in memory, to find the candidate's skills...
     skill_names = extract_skills(raw_text)
 
     db = SessionLocal()
     cv_upload = CVUpload(
         user_id=current_user.id,
         filename=filename,
-        # ...but the real extracted text is never written to the database.
-        # GDPR data-minimization: only the structured skill profile below is
-        # kept long-term, not the raw CV content itself.
         raw_text=REDACTED_RAW_TEXT_PLACEHOLDER,
         consent_given=datetime.utcnow(),
     )
@@ -246,10 +240,26 @@ async def upload_cv(
 @app.delete("/api/cv/delete")
 def delete_cv(current_user: User = Depends(get_current_user)):  # noqa: B008
     db = SessionLocal()
-    deleted = db.query(CVUpload).filter(CVUpload.user_id == current_user.id).delete()
-    db.commit()
+    # A plain `db.query(CVUpload)....delete()` looks right and even "works"
+    # against local SQLite (which doesn't enforce foreign keys by default),
+    # but fails against the real production Postgres database with a
+    # ForeignKeyViolation: cv_skills rows (and, once any matches have been
+    # computed, matches rows too) still reference the cv_uploads row being
+    # deleted. Confirmed by reproducing the exact failure in a sandbox test
+    # with foreign-key enforcement turned on, then verifying this fix
+    # resolves it cleanly. The bridge/match rows for this user's CV(s) have
+    # to be deleted first, then the CVUpload rows themselves.
+    cv_ids = [
+        row.id
+        for row in db.query(CVUpload.id).filter(CVUpload.user_id == current_user.id).all()
+    ]
+    if cv_ids:
+        db.execute(cv_skills.delete().where(cv_skills.c.cv_upload_id.in_(cv_ids)))
+        db.query(Match).filter(Match.cv_upload_id.in_(cv_ids)).delete(synchronize_session=False)
+        db.query(CVUpload).filter(CVUpload.id.in_(cv_ids)).delete(synchronize_session=False)
+        db.commit()
     db.close()
-    return {"deleted": deleted > 0}
+    return {"deleted": len(cv_ids) > 0}
 
 
 def _get_latest_cv_upload(db, user_id: int) -> CVUpload | None:
@@ -287,8 +297,6 @@ def get_matches(
         for s in db.query(SavedJob).filter(SavedJob.user_id == current_user.id).all()
     }
 
-    # Capture plain data out of each Job row before the session closes, to
-    # avoid the DetachedInstanceError caught during Day 7 testing.
     job_rows = [
         (job.id, job.title, job.company, job.location) for job in jobs
     ]
@@ -340,6 +348,7 @@ def get_job_detail(
         "location": job.location,
         "description": job.description,
         "source": job.source,
+        "apply_link": job.apply_link,
     }
 
     skill_requirements = get_job_skills_with_requirement(db, job_id)
@@ -433,8 +442,6 @@ def get_saved_jobs(
         job.id: job for job in db.query(Job).filter(Job.id.in_(job_ids)).all()
     } if job_ids else {}
 
-    # A SavedJob row can outlive the Job it points to if a job is ever
-    # removed from the dataset - skip those rather than erroring.
     saved_data = [
         (row.job_id, jobs_by_id[row.job_id].title, jobs_by_id[row.job_id].company,
          jobs_by_id[row.job_id].location, row.created_at)
