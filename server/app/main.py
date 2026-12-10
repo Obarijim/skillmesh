@@ -6,27 +6,24 @@ from datetime import datetime
 import pdfplumber
 from authlib.integrations.starlette_client import OAuth
 from docx import Document
-from fastapi import Depends, FastAPI, File, Form, HTTPException, Request, UploadFile
-from fastapi.middleware.cors import CORSMiddleware
-from sqlalchemy import (
-    Column,
-    DateTime,
-    Float,
-    ForeignKey,
-    Integer,
-    String,
-    Table,
-    Text,
-    create_engine,
-    text,
+from fastapi import (
+    Depends,
+    FastAPI,
+    File,
+    Form,
+    HTTPException,
+    Query,
+    Request,
+    UploadFile,
 )
-from sqlalchemy.orm import declarative_base, relationship, sessionmaker
+from fastapi.middleware.cors import CORSMiddleware
 from starlette.middleware.sessions import SessionMiddleware
 from starlette.responses import RedirectResponse
 
+from app.matching import get_job_skills_with_requirement, get_or_create_match
+from app.models import CVUpload, Job, SessionLocal, Skill, User
 from app.skill_extraction import extract_skills
 
-DATABASE_URL = os.environ.get("DATABASE_URL", "sqlite:///./test.db")
 SESSION_SECRET = os.environ.get("SESSION_SECRET", "dev-only-secret-change-me")
 GOOGLE_CLIENT_ID = os.environ.get("GOOGLE_CLIENT_ID")
 GOOGLE_CLIENT_SECRET = os.environ.get("GOOGLE_CLIENT_SECRET")
@@ -37,92 +34,6 @@ REDACTED_RAW_TEXT_PLACEHOLDER = (
     "[CV text processed for skill extraction; "
     "not retained per data-minimization policy]"
 )
-
-engine = create_engine(DATABASE_URL)
-SessionLocal = sessionmaker(bind=engine)
-Base = declarative_base()
-
-
-class User(Base):
-    __tablename__ = "users"
-    id = Column(Integer, primary_key=True)
-    email = Column(String, unique=True, nullable=True)
-    google_sub = Column(String, unique=True, nullable=True)
-    session_id = Column(String, unique=True, nullable=True)
-    created_at = Column(DateTime, default=datetime.utcnow)
-
-
-class CVUpload(Base):
-    __tablename__ = "cv_uploads"
-    id = Column(Integer, primary_key=True)
-    user_id = Column(Integer, ForeignKey("users.id"), nullable=False)
-    filename = Column(String, nullable=False)
-    raw_text = Column(Text, nullable=False)
-    consent_given = Column(DateTime, nullable=True)
-    created_at = Column(DateTime, default=datetime.utcnow)
-    skills = relationship("Skill", secondary="cv_skills")
-
-
-cv_skills = Table(
-    "cv_skills",
-    Base.metadata,
-    Column("cv_upload_id", Integer, ForeignKey("cv_uploads.id"), primary_key=True),
-    Column("skill_id", Integer, ForeignKey("skills.id"), primary_key=True),
-)
-
-job_skills = Table(
-    "job_skills",
-    Base.metadata,
-    Column("job_id", Integer, ForeignKey("jobs.id"), primary_key=True),
-    Column("skill_id", Integer, ForeignKey("skills.id"), primary_key=True),
-    Column("required", Integer, default=1),
-)
-
-
-class Skill(Base):
-    __tablename__ = "skills"
-    id = Column(Integer, primary_key=True)
-    name = Column(String, unique=True, nullable=False)
-    esco_id = Column(String, nullable=True)
-
-
-class Job(Base):
-    __tablename__ = "jobs"
-    id = Column(Integer, primary_key=True)
-    external_id = Column(String, unique=True, nullable=True)
-    source = Column(String, nullable=False)
-    title = Column(String, nullable=False)
-    company = Column(String, nullable=True)
-    location = Column(String, nullable=True)
-    description = Column(Text, nullable=True)
-    last_refreshed = Column(DateTime, default=datetime.utcnow)
-    skills = relationship("Skill", secondary=job_skills)
-
-
-class Match(Base):
-    __tablename__ = "matches"
-    id = Column(Integer, primary_key=True)
-    cv_upload_id = Column(Integer, ForeignKey("cv_uploads.id"), nullable=False)
-    job_id = Column(Integer, ForeignKey("jobs.id"), nullable=False)
-    score = Column(Float, nullable=False)
-    missing_skills = Column(Text, nullable=True)
-    computed_at = Column(DateTime, default=datetime.utcnow)
-
-
-Base.metadata.create_all(engine)
-
-# Lightweight stand-in for a real migration tool: create_all only builds
-# brand-new tables, it never alters an existing one. Any column added to an
-# already-existing table needs its own guarded, idempotent ALTER TABLE here.
-# This only runs against the real Postgres database, never local SQLite.
-if engine.dialect.name == "postgresql":
-    with engine.begin() as conn:
-        conn.execute(
-            text(
-                "ALTER TABLE cv_uploads "
-                "ADD COLUMN IF NOT EXISTS consent_given TIMESTAMP"
-            )
-        )
 
 app = FastAPI()
 
@@ -250,7 +161,7 @@ def looks_like_cv(content: str) -> bool:
 @app.post("/api/cv/upload")
 async def upload_cv(
     file: UploadFile = File(...),  # noqa: B008
-    consent: str = Form(...),  # noqa: B008
+    consent: str = Form(...),
     current_user: User = Depends(get_current_user),  # noqa: B008
 ):
     if consent.lower() not in ("true", "on", "yes", "1"):
@@ -329,3 +240,145 @@ def delete_cv(current_user: User = Depends(get_current_user)):  # noqa: B008
     db.commit()
     db.close()
     return {"deleted": deleted > 0}
+
+
+def _get_latest_cv_upload(db, user_id: int) -> CVUpload | None:
+    return (
+        db.query(CVUpload)
+        .filter(CVUpload.user_id == user_id)
+        .order_by(CVUpload.created_at.desc())
+        .first()
+    )
+
+
+@app.get("/api/matches")
+def get_matches(
+    min_score: float = Query(0.0, ge=0.0, le=1.0),
+    q: str = Query(""),
+    limit: int = Query(50, ge=1, le=200),
+    current_user: User = Depends(get_current_user),  # noqa: B008
+):
+    db = SessionLocal()
+    latest_cv = _get_latest_cv_upload(db, current_user.id)
+    if not latest_cv:
+        db.close()
+        raise HTTPException(
+            status_code=404, detail="Upload a CV before viewing job matches"
+        )
+
+    jobs_query = db.query(Job)
+    if q:
+        like_pattern = f"%{q}%"
+        jobs_query = jobs_query.filter(Job.title.ilike(like_pattern))
+    jobs = jobs_query.all()
+
+    job_rows = [
+        (job.id, job.title, job.company, job.location) for job in jobs
+    ]
+    cv_upload_id = latest_cv.id
+    db.close()
+
+    results = []
+    for job_id, title, company, location in job_rows:
+        match = get_or_create_match(cv_upload_id, job_id)
+        compatibility_percent = round(match.score * 100, 1)
+        if compatibility_percent < min_score * 100:
+            continue
+        missing_skills = (
+            [s.strip() for s in match.missing_skills.split(",") if s.strip()]
+            if match.missing_skills
+            else []
+        )
+        results.append(
+            {
+                "job_id": job_id,
+                "title": title,
+                "company": company,
+                "location": location,
+                "compatibility_percent": compatibility_percent,
+                "missing_skills": missing_skills,
+            }
+        )
+
+    results.sort(key=lambda r: r["compatibility_percent"], reverse=True)
+    return {"matches": results[:limit], "total": len(results)}
+
+
+@app.get("/api/jobs/{job_id}")
+def get_job_detail(
+    job_id: int,
+    current_user: User = Depends(get_current_user),  # noqa: B008
+):
+    db = SessionLocal()
+    job = db.query(Job).filter(Job.id == job_id).first()
+    if not job:
+        db.close()
+        raise HTTPException(status_code=404, detail="Job not found")
+
+    job_data = {
+        "id": job.id,
+        "title": job.title,
+        "company": job.company,
+        "location": job.location,
+        "description": job.description,
+        "source": job.source,
+    }
+
+    skill_requirements = get_job_skills_with_requirement(db, job_id)
+    required_skills = [name for name, is_required in skill_requirements if is_required]
+    nice_to_have_skills = [
+        name for name, is_required in skill_requirements if not is_required
+    ]
+
+    latest_cv = _get_latest_cv_upload(db, current_user.id)
+    cv_upload_id = latest_cv.id if latest_cv else None
+    db.close()
+
+    match_info = None
+    if cv_upload_id:
+        match = get_or_create_match(cv_upload_id, job_id)
+        missing_skills = (
+            [s.strip() for s in match.missing_skills.split(",") if s.strip()]
+            if match.missing_skills
+            else []
+        )
+        match_info = {
+            "compatibility_percent": round(match.score * 100, 1),
+            "missing_skills": missing_skills,
+        }
+
+    return {
+        **job_data,
+        "required_skills": required_skills,
+        "nice_to_have_skills": nice_to_have_skills,
+        "match": match_info,
+    }
+
+
+@app.get("/api/profile")
+def get_profile(
+    current_user: User = Depends(get_current_user),  # noqa: B008
+):
+    db = SessionLocal()
+    latest_cv = _get_latest_cv_upload(db, current_user.id)
+
+    if not latest_cv:
+        db.close()
+        return {
+            "has_cv": False,
+            "email": current_user.email,
+            "filename": None,
+            "uploaded_at": None,
+            "skills": [],
+        }
+
+    skill_names = [skill.name for skill in latest_cv.skills]
+    result = {
+        "has_cv": True,
+        "email": current_user.email,
+        "filename": latest_cv.filename,
+        "uploaded_at": latest_cv.created_at.isoformat(),
+        "skills": skill_names,
+    }
+    db.close()
+    return result
