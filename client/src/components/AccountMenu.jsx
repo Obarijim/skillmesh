@@ -3,7 +3,16 @@ import { Link } from 'react-router-dom'
 // Screen 08 from the mockup. This is an overlay triggered from the avatar
 // circle in the navbar, not a routed page — the mockup itself shows it open
 // on top of the Matches screen, confirming it's a dropdown, not a destination.
-function AccountMenu({ onClose }) {
+//
+// name/email/initials come from Navbar, which fetches them from GET
+// /api/profile. An anonymous (no Google login) session has neither a name
+// nor an email on file, so this shows honest placeholders rather than
+// fabricated ones in that case.
+function AccountMenu({ onClose, name, email, initials }) {
+  const displayInitials = initials || '?'
+  const displayName = name || 'Account'
+  const displayEmail = email || 'No email on file'
+
   return (
     <div
       style={{
@@ -43,11 +52,11 @@ function AccountMenu({ onClose }) {
             fontWeight: 600,
           }}
         >
-          JR
+          {displayInitials}
         </span>
         <div>
-          <div style={{ fontWeight: 600 }}>Juan Reyes</div>
-          <div style={{ fontSize: 'var(--font-size-xs)', color: 'var(--color-text-muted)' }}>j.reyes@student.edu</div>
+          <div style={{ fontWeight: 600 }}>{displayName}</div>
+          <div style={{ fontSize: 'var(--font-size-xs)', color: 'var(--color-text-muted)' }}>{displayEmail}</div>
         </div>
       </div>
 

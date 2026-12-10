@@ -36,3 +36,26 @@ export function uploadResume(file, consent) {
 export function deleteMyData() {
   return request('/api/cv/delete', { method: 'DELETE' })
 }
+
+export function getProfile() {
+  return request('/api/profile')
+}
+
+export function getMatches(params = {}) {
+  const query = new URLSearchParams()
+  if (params.minScore !== undefined && params.minScore !== null) {
+    query.set('min_score', params.minScore)
+  }
+  if (params.q) {
+    query.set('q', params.q)
+  }
+  if (params.limit !== undefined && params.limit !== null) {
+    query.set('limit', params.limit)
+  }
+  const queryString = query.toString()
+  return request(`/api/matches${queryString ? `?${queryString}` : ''}`)
+}
+
+export function getJobDetail(jobId) {
+  return request(`/api/jobs/${jobId}`)
+}

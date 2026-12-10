@@ -1,13 +1,57 @@
 import { Link, useLocation } from 'react-router-dom'
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
 import AccountMenu from './AccountMenu'
+import { getProfile } from '../api'
 
 // Full navbar used by the Welcome page (logged out) and by every page once
 // the user is signed in. The Sign up and Log in pages do NOT use this —
 // they use AuthTopBar instead, which matches the mockup's slimmer header
 // for those two screens.
+
+// Derives avatar initials from whatever real identity data we have. Google
+// logins have a real name; anonymous sessions have neither a name nor an
+// email, so this falls back to '?' rather than ever showing fake initials.
+function getInitials(name, email) {
+  if (name && name.trim()) {
+    const parts = name.trim().split(/\s+/)
+    const first = parts[0][0] || ''
+    const last = parts.length > 1 ? parts[parts.length - 1][0] : ''
+    const initials = (first + last).toUpperCase()
+    return initials || '?'
+  }
+  if (email && email.trim()) {
+    return email.trim()[0].toUpperCase()
+  }
+  return '?'
+}
+
 function Navbar({ authed = false }) {
   const [menuOpen, setMenuOpen] = useState(false)
+  const [profile, setProfile] = useState(null)
+
+  useEffect(() => {
+    if (!authed) {
+      setProfile(null)
+      return
+    }
+    let cancelled = false
+    getProfile()
+      .then((data) => {
+        if (!cancelled) setProfile(data)
+      })
+      .catch(() => {
+        // Not fatal to the navbar itself - just falls back to the '?'
+        // placeholder below rather than breaking navigation.
+        if (!cancelled) setProfile(null)
+      })
+    return () => {
+      cancelled = true
+    }
+  }, [authed])
+
+  const name = profile?.name || null
+  const email = profile?.email || null
+  const initials = getInitials(name, email)
 
   return (
     <nav
@@ -63,9 +107,16 @@ function Navbar({ authed = false }) {
               cursor: 'pointer',
             }}
           >
-            JR
+            {initials}
           </button>
-          {menuOpen && <AccountMenu onClose={() => setMenuOpen(false)} />}
+          {menuOpen && (
+            <AccountMenu
+              onClose={() => setMenuOpen(false)}
+              name={name}
+              email={email}
+              initials={initials}
+            />
+          )}
         </div>
       ) : (
         <div style={{ display: 'flex', alignItems: 'center', gap: 'var(--space-lg)' }}>

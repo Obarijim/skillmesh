@@ -100,8 +100,18 @@ async def google_callback(request: Request):
     db = SessionLocal()
     user = db.query(User).filter(User.google_sub == userinfo["sub"]).first()
     if not user:
-        user = User(email=userinfo["email"], google_sub=userinfo["sub"])
+        user = User(
+            email=userinfo["email"],
+            name=userinfo.get("name"),
+            google_sub=userinfo["sub"],
+        )
         db.add(user)
+        db.commit()
+        db.refresh(user)
+    elif userinfo.get("name") and user.name != userinfo.get("name"):
+        # Keep the stored name in sync with Google's, and backfill it for
+        # users created before this column existed.
+        user.name = userinfo.get("name")
         db.commit()
         db.refresh(user)
     db.close()
@@ -272,6 +282,8 @@ def get_matches(
         jobs_query = jobs_query.filter(Job.title.ilike(like_pattern))
     jobs = jobs_query.all()
 
+    # Capture plain data out of each Job row before the session closes, to
+    # avoid the DetachedInstanceError caught during Day 7 testing.
     job_rows = [
         (job.id, job.title, job.company, job.location) for job in jobs
     ]
@@ -367,6 +379,7 @@ def get_profile(
         return {
             "has_cv": False,
             "email": current_user.email,
+            "name": current_user.name,
             "filename": None,
             "uploaded_at": None,
             "skills": [],
@@ -376,6 +389,7 @@ def get_profile(
     result = {
         "has_cv": True,
         "email": current_user.email,
+        "name": current_user.name,
         "filename": latest_cv.filename,
         "uploaded_at": latest_cv.created_at.isoformat(),
         "skills": skill_names,
