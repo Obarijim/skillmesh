@@ -26,3 +26,5 @@ pdfplumber
 python-docx
 python-multipart
 spacy==3.8.2
+sentence-transformers==3.3.1
+requests
