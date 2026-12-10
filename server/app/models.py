@@ -20,9 +20,7 @@ from sqlalchemy.orm import declarative_base, relationship, sessionmaker
 # app/matching.py AND app/main.py to both import the same models - main.py
 # importing from matching.py while matching.py imported from main.py would
 # have been a circular import. Pulling the models out into their own module
-# that neither main.py nor matching.py "owns" fixes that cleanly. This was a
-# deliberately deferred refactor (flagged back on Day 7) rather than one done
-# prematurely before it was actually needed.
+# that neither main.py nor matching.py "owns" fixes that cleanly.
 
 DATABASE_URL = os.environ.get("DATABASE_URL", "sqlite:///./test.db")
 
@@ -96,6 +94,14 @@ class Match(Base):
     score = Column(Float, nullable=False)
     missing_skills = Column(Text, nullable=True)
     computed_at = Column(DateTime, default=datetime.utcnow)
+
+
+class SavedJob(Base):
+    __tablename__ = "saved_jobs"
+    id = Column(Integer, primary_key=True)
+    user_id = Column(Integer, ForeignKey("users.id"), nullable=False)
+    job_id = Column(Integer, ForeignKey("jobs.id"), nullable=False)
+    created_at = Column(DateTime, default=datetime.utcnow)
 
 
 Base.metadata.create_all(engine)

@@ -21,7 +21,7 @@ from starlette.middleware.sessions import SessionMiddleware
 from starlette.responses import RedirectResponse
 
 from app.matching import get_job_skills_with_requirement, get_or_create_match
-from app.models import CVUpload, Job, SessionLocal, Skill, User
+from app.models import CVUpload, Job, SavedJob, SessionLocal, Skill, User
 from app.skill_extraction import extract_skills
 
 SESSION_SECRET = os.environ.get("SESSION_SECRET", "dev-only-secret-change-me")
@@ -282,6 +282,11 @@ def get_matches(
         jobs_query = jobs_query.filter(Job.title.ilike(like_pattern))
     jobs = jobs_query.all()
 
+    saved_job_ids = {
+        s.job_id
+        for s in db.query(SavedJob).filter(SavedJob.user_id == current_user.id).all()
+    }
+
     # Capture plain data out of each Job row before the session closes, to
     # avoid the DetachedInstanceError caught during Day 7 testing.
     job_rows = [
@@ -309,6 +314,7 @@ def get_matches(
                 "location": location,
                 "compatibility_percent": compatibility_percent,
                 "missing_skills": missing_skills,
+                "is_saved": job_id in saved_job_ids,
             }
         )
 
@@ -344,6 +350,12 @@ def get_job_detail(
 
     latest_cv = _get_latest_cv_upload(db, current_user.id)
     cv_upload_id = latest_cv.id if latest_cv else None
+    is_saved = (
+        db.query(SavedJob)
+        .filter(SavedJob.user_id == current_user.id, SavedJob.job_id == job_id)
+        .first()
+        is not None
+    )
     db.close()
 
     match_info = None
@@ -364,7 +376,102 @@ def get_job_detail(
         "required_skills": required_skills,
         "nice_to_have_skills": nice_to_have_skills,
         "match": match_info,
+        "is_saved": is_saved,
     }
+
+
+@app.post("/api/jobs/{job_id}/save")
+def save_job(
+    job_id: int,
+    current_user: User = Depends(get_current_user),  # noqa: B008
+):
+    db = SessionLocal()
+    job = db.query(Job).filter(Job.id == job_id).first()
+    if not job:
+        db.close()
+        raise HTTPException(status_code=404, detail="Job not found")
+
+    existing = (
+        db.query(SavedJob)
+        .filter(SavedJob.user_id == current_user.id, SavedJob.job_id == job_id)
+        .first()
+    )
+    if not existing:
+        db.add(SavedJob(user_id=current_user.id, job_id=job_id))
+        db.commit()
+    db.close()
+    return {"is_saved": True}
+
+
+@app.delete("/api/jobs/{job_id}/save")
+def unsave_job(
+    job_id: int,
+    current_user: User = Depends(get_current_user),  # noqa: B008
+):
+    db = SessionLocal()
+    db.query(SavedJob).filter(
+        SavedJob.user_id == current_user.id, SavedJob.job_id == job_id
+    ).delete()
+    db.commit()
+    db.close()
+    return {"is_saved": False}
+
+
+@app.get("/api/saved")
+def get_saved_jobs(
+    current_user: User = Depends(get_current_user),  # noqa: B008
+):
+    db = SessionLocal()
+    saved_rows = (
+        db.query(SavedJob)
+        .filter(SavedJob.user_id == current_user.id)
+        .order_by(SavedJob.created_at.desc())
+        .all()
+    )
+    job_ids = [row.job_id for row in saved_rows]
+    jobs_by_id = {
+        job.id: job for job in db.query(Job).filter(Job.id.in_(job_ids)).all()
+    } if job_ids else {}
+
+    # A SavedJob row can outlive the Job it points to if a job is ever
+    # removed from the dataset - skip those rather than erroring.
+    saved_data = [
+        (row.job_id, jobs_by_id[row.job_id].title, jobs_by_id[row.job_id].company,
+         jobs_by_id[row.job_id].location, row.created_at)
+        for row in saved_rows
+        if row.job_id in jobs_by_id
+    ]
+
+    latest_cv = _get_latest_cv_upload(db, current_user.id)
+    cv_upload_id = latest_cv.id if latest_cv else None
+    db.close()
+
+    results = []
+    for job_id, title, company, location, saved_at in saved_data:
+        match_info = None
+        if cv_upload_id:
+            match = get_or_create_match(cv_upload_id, job_id)
+            missing_skills = (
+                [s.strip() for s in match.missing_skills.split(",") if s.strip()]
+                if match.missing_skills
+                else []
+            )
+            match_info = {
+                "compatibility_percent": round(match.score * 100, 1),
+                "missing_skills": missing_skills,
+            }
+        results.append(
+            {
+                "job_id": job_id,
+                "title": title,
+                "company": company,
+                "location": location,
+                "saved_at": saved_at.isoformat(),
+                "match": match_info,
+            }
+        )
+
+    return {"saved": results, "total": len(results)}
 
 
 @app.get("/api/profile")

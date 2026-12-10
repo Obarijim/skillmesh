@@ -59,3 +59,15 @@ export function getMatches(params = {}) {
 export function getJobDetail(jobId) {
   return request(`/api/jobs/${jobId}`)
 }
+
+export function saveJob(jobId) {
+  return request(`/api/jobs/${jobId}/save`, { method: 'POST' })
+}
+
+export function unsaveJob(jobId) {
+  return request(`/api/jobs/${jobId}/save`, { method: 'DELETE' })
+}
+
+export function getSavedJobs() {
+  return request('/api/saved')
+}

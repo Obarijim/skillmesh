@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react'
 import { Link } from 'react-router-dom'
 import Navbar from '../components/Navbar'
-import { getMatches } from '../api'
+import { getMatches, saveJob, unsaveJob } from '../api'
 
 const MIN_SCORE_OPTIONS = [
   { label: 'Any match %', value: 0 },
@@ -9,6 +9,8 @@ const MIN_SCORE_OPTIONS = [
   { label: '≥ 60%', value: 60 },
   { label: '≥ 80%', value: 80 },
 ]
+
+const PAGE_SIZE = 15
 
 // Screen 05 — Matches
 //
@@ -28,6 +30,7 @@ function Matches() {
   const [loading, setLoading] = useState(true)
   const [noCv, setNoCv] = useState(false)
   const [error, setError] = useState(null)
+  const [page, setPage] = useState(1)
 
   useEffect(() => {
     let cancelled = false
@@ -61,6 +64,32 @@ function Matches() {
         (job.location || '').toLowerCase().includes(locationFilter.trim().toLowerCase())
       )
     : matches
+
+  // Reset to page 1 whenever the filters change the underlying list, so the
+  // user never lands on a now-empty page 4 after narrowing their filters.
+  useEffect(() => {
+    setPage(1)
+  }, [minScore, locationFilter])
+
+  const totalPages = Math.max(1, Math.ceil(visibleMatches.length / PAGE_SIZE))
+  const currentPage = Math.min(page, totalPages)
+  const pageStart = (currentPage - 1) * PAGE_SIZE
+  const pageMatches = visibleMatches.slice(pageStart, pageStart + PAGE_SIZE)
+
+  async function handleToggleSave(jobId, isSaved) {
+    try {
+      if (isSaved) {
+        await unsaveJob(jobId)
+      } else {
+        await saveJob(jobId)
+      }
+      setMatches((prev) =>
+        prev.map((job) => (job.job_id === jobId ? { ...job, is_saved: !isSaved } : job))
+      )
+    } catch (err) {
+      setError(err.message)
+    }
+  }
 
   return (
     <>
@@ -145,7 +174,7 @@ function Matches() {
                 No matches found with these filters.
               </p>
             )}
-            {visibleMatches.map((job, i) => (
+            {pageMatches.map((job, i) => (
               <div
                 key={job.job_id}
                 style={{
@@ -155,7 +184,7 @@ function Matches() {
                   padding: 'var(--space-lg)',
                   flexWrap: 'wrap',
                   gap: 'var(--space-md)',
-                  borderBottom: i < visibleMatches.length - 1 ? '1px solid var(--color-border)' : 'none',
+                  borderBottom: i < pageMatches.length - 1 ? '1px solid var(--color-border)' : 'none',
                 }}
               >
                 <div>
@@ -185,10 +214,14 @@ function Matches() {
 
                 <div style={{ display: 'flex', gap: 'var(--space-md)', fontSize: 'var(--font-size-sm)' }}>
                   <span
-                    style={{ color: 'var(--color-text-faint)', cursor: 'not-allowed' }}
-                    title="Saved jobs aren't available yet"
+                    onClick={() => handleToggleSave(job.job_id, job.is_saved)}
+                    style={{
+                      color: job.is_saved ? 'var(--color-primary)' : 'var(--color-text)',
+                      fontWeight: job.is_saved ? 600 : 400,
+                      cursor: 'pointer',
+                    }}
                   >
-                    Save
+                    {job.is_saved ? 'Saved' : 'Save'}
                   </span>
                   <Link to={`/matches/${job.job_id}`} style={{ color: 'var(--color-text)', fontWeight: 600 }}>
                     View
@@ -199,11 +232,69 @@ function Matches() {
           </div>
         )}
 
-        {!loading && !noCv && !error && (
-          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginTop: 'var(--space-md)' }}>
+        {!loading && !noCv && !error && visibleMatches.length > 0 && (
+          <div
+            style={{
+              display: 'flex',
+              justifyContent: 'space-between',
+              alignItems: 'center',
+              flexWrap: 'wrap',
+              gap: 'var(--space-sm)',
+              marginTop: 'var(--space-md)',
+            }}
+          >
             <span className="label-mono">
-              Showing {visibleMatches.length} of {total}
+              Showing {pageStart + 1}&ndash;{Math.min(pageStart + PAGE_SIZE, visibleMatches.length)} of {visibleMatches.length}
+              {locationFilter.trim() ? '' : ` (${total} total)`}
             </span>
+
+            <div style={{ display: 'flex', alignItems: 'center', gap: 'var(--space-md)' }}>
+              <button
+                type="button"
+                onClick={() => setPage((p) => Math.max(1, p - 1))}
+                disabled={currentPage === 1}
+                style={{
+                  padding: '6px 14px',
+                  borderRadius: 'var(--radius-sm)',
+                  border: '1px solid var(--color-border)',
+                  backgroundColor: 'var(--color-bg)',
+                  cursor: currentPage === 1 ? 'default' : 'pointer',
+                  opacity: currentPage === 1 ? 0.5 : 1,
+                  fontSize: 'var(--font-size-sm)',
+                }}
+              >
+                &larr; Prev
+              </button>
+
+              <strong
+                style={{
+                  fontSize: 'var(--font-size-sm)',
+                  padding: '4px 12px',
+                  border: '1px solid var(--color-primary)',
+                  borderRadius: 'var(--radius-sm)',
+                  color: 'var(--color-primary)',
+                }}
+              >
+                Page {currentPage} of {totalPages}
+              </strong>
+
+              <button
+                type="button"
+                onClick={() => setPage((p) => Math.min(totalPages, p + 1))}
+                disabled={currentPage === totalPages}
+                style={{
+                  padding: '6px 14px',
+                  borderRadius: 'var(--radius-sm)',
+                  border: '1px solid var(--color-border)',
+                  backgroundColor: 'var(--color-bg)',
+                  cursor: currentPage === totalPages ? 'default' : 'pointer',
+                  opacity: currentPage === totalPages ? 0.5 : 1,
+                  fontSize: 'var(--font-size-sm)',
+                }}
+              >
+                Next &rarr;
+              </button>
+            </div>
           </div>
         )}
       </main>

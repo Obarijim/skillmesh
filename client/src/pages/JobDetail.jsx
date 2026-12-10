@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react'
 import { useParams, Link } from 'react-router-dom'
 import Navbar from '../components/Navbar'
-import { getJobDetail, getMatches } from '../api'
+import { getJobDetail, getMatches, saveJob, unsaveJob } from '../api'
 
 // Screen 06 — Job detail, "why this matched you"
 //
@@ -11,12 +11,15 @@ import { getJobDetail, getMatches } from '../api'
 // would mean making it up. Same for the fixed "Keyword 57%" comparison box
 // and the fake "Internship / Students welcome / Posted 3 days ago" pills -
 // none of that is stored anywhere, so it's dropped rather than faked.
+const SIDEBAR_PAGE_SIZE = 10
+
 function JobDetail() {
   const { id } = useParams()
   const [job, setJob] = useState(null)
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState(null)
   const [sidebarMatches, setSidebarMatches] = useState(null) // null = loading, or no CV
+  const [sidebarPage, setSidebarPage] = useState(1)
 
   useEffect(() => {
     let cancelled = false
@@ -67,6 +70,28 @@ function JobDetail() {
 
   const missingSet = new Set(job.match?.missing_skills || [])
 
+  const sidebarTotalPages = sidebarMatches
+    ? Math.max(1, Math.ceil(sidebarMatches.length / SIDEBAR_PAGE_SIZE))
+    : 1
+  const sidebarCurrentPage = Math.min(sidebarPage, sidebarTotalPages)
+  const sidebarStart = (sidebarCurrentPage - 1) * SIDEBAR_PAGE_SIZE
+  const sidebarPageMatches = sidebarMatches
+    ? sidebarMatches.slice(sidebarStart, sidebarStart + SIDEBAR_PAGE_SIZE)
+    : []
+
+  async function handleToggleSave() {
+    try {
+      if (job.is_saved) {
+        await unsaveJob(job.id)
+      } else {
+        await saveJob(job.id)
+      }
+      setJob((prev) => ({ ...prev, is_saved: !prev.is_saved }))
+    } catch (err) {
+      setError(err.message)
+    }
+  }
+
   return (
     <>
       <Navbar authed />
@@ -86,7 +111,7 @@ function JobDetail() {
             </p>
           )}
           {sidebarMatches &&
-            sidebarMatches.map((m) => (
+            sidebarPageMatches.map((m) => (
               <Link
                 key={m.job_id}
                 to={`/matches/${m.job_id}`}
@@ -109,6 +134,53 @@ function JobDetail() {
                 </div>
               </Link>
             ))}
+
+          {sidebarMatches && sidebarMatches.length > SIDEBAR_PAGE_SIZE && (
+            <div
+              style={{
+                display: 'flex',
+                justifyContent: 'space-between',
+                alignItems: 'center',
+                padding: 'var(--space-md)',
+              }}
+            >
+              <button
+                type="button"
+                onClick={() => setSidebarPage((p) => Math.max(1, p - 1))}
+                disabled={sidebarCurrentPage === 1}
+                style={{
+                  padding: '4px 10px',
+                  borderRadius: 'var(--radius-sm)',
+                  border: '1px solid var(--color-border)',
+                  backgroundColor: 'var(--color-bg)',
+                  cursor: sidebarCurrentPage === 1 ? 'default' : 'pointer',
+                  opacity: sidebarCurrentPage === 1 ? 0.5 : 1,
+                  fontSize: 'var(--font-size-xs)',
+                }}
+              >
+                &larr;
+              </button>
+              <span style={{ fontSize: 'var(--font-size-xs)', color: 'var(--color-text-muted)' }}>
+                Page {sidebarCurrentPage} of {sidebarTotalPages}
+              </span>
+              <button
+                type="button"
+                onClick={() => setSidebarPage((p) => Math.min(sidebarTotalPages, p + 1))}
+                disabled={sidebarCurrentPage === sidebarTotalPages}
+                style={{
+                  padding: '4px 10px',
+                  borderRadius: 'var(--radius-sm)',
+                  border: '1px solid var(--color-border)',
+                  backgroundColor: 'var(--color-bg)',
+                  cursor: sidebarCurrentPage === sidebarTotalPages ? 'default' : 'pointer',
+                  opacity: sidebarCurrentPage === sidebarTotalPages ? 0.5 : 1,
+                  fontSize: 'var(--font-size-xs)',
+                }}
+              >
+                &rarr;
+              </button>
+            </div>
+          )}
         </aside>
 
         <section style={{ flex: '1 1 500px' }}>
@@ -201,18 +273,18 @@ function JobDetail() {
                   Apply
                 </button>
                 <button
-                  disabled
-                  title="Saved jobs aren't available yet"
+                  onClick={handleToggleSave}
                   style={{
-                    backgroundColor: 'var(--color-bg)',
+                    backgroundColor: job.is_saved ? 'var(--color-primary)' : 'var(--color-bg)',
                     border: '1px solid var(--color-border)',
-                    color: 'var(--color-text-muted)',
+                    color: job.is_saved ? 'white' : 'var(--color-text-muted)',
                     padding: '10px 20px',
                     borderRadius: 'var(--radius-sm)',
-                    cursor: 'not-allowed',
+                    fontWeight: job.is_saved ? 600 : 400,
+                    cursor: 'pointer',
                   }}
                 >
-                  Save
+                  {job.is_saved ? 'Saved' : 'Save'}
                 </button>
               </div>
               {job.match && missingSet.size > 0 && (

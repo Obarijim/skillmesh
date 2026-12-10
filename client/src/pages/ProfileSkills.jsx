@@ -1,28 +1,18 @@
 import { useEffect, useRef, useState } from 'react'
-import { Link } from 'react-router-dom'
+import { useNavigate } from 'react-router-dom'
 import Navbar from '../components/Navbar'
 import { deleteMyData, getProfile, uploadResume } from '../api'
 
-const SKILL_SUGGESTIONS = [
-  { name: 'Typescript', note: 'typed superset of Javascript' },
-  { name: 'Type hinting (Python)', note: 'different ecosystem' },
-]
-const QUICK_ADD = ['Git', 'Tailwind CSS', 'Next.js']
-
 // Screen 04 — Profile, skills
-//
-// The "Add a skill" search box and QUICK_ADD chips below are still
-// decorative/local-only, same as before - there is no backend endpoint to
-// manually add a skill outside of what gets extracted from an uploaded
-// resume, so typing or clicking those doesn't persist anything yet.
 function ProfileSkills() {
-  const [query, setQuery] = useState('')
   const [resumeFile, setResumeFile] = useState(null)
   const [uploadStatus, setUploadStatus] = useState(null)
   const [consentChecked, setConsentChecked] = useState(false)
   const [profile, setProfile] = useState(null)
   const [profileLoading, setProfileLoading] = useState(true)
+  const [findMatchesError, setFindMatchesError] = useState(null)
   const fileInputRef = useRef(null)
+  const navigate = useNavigate()
 
   function refreshProfile() {
     setProfileLoading(true)
@@ -36,10 +26,14 @@ function ProfileSkills() {
     refreshProfile()
   }, [])
 
-  const suggestions =
-    query.trim().length > 0
-      ? SKILL_SUGGESTIONS.filter((s) => s.name.toLowerCase().includes(query.toLowerCase()))
-      : []
+  function handleFindMatches() {
+    if (!profile?.has_cv) {
+      setFindMatchesError('Upload a resume above before finding matches.')
+      return
+    }
+    setFindMatchesError(null)
+    navigate('/matches')
+  }
 
   function handleReplaceClick() {
     if (!consentChecked) {
@@ -182,64 +176,6 @@ function ProfileSkills() {
                 Couldn't process that file: {uploadStatus.error}
               </p>
             )}
-
-            <label style={{ display: 'block', fontSize: 'var(--font-size-sm)', fontWeight: 600, marginBottom: 6 }}>
-              Add a skill
-            </label>
-            <div style={{ position: 'relative' }}>
-              <input
-                value={query}
-                onChange={(e) => setQuery(e.target.value)}
-                placeholder="Start typing a technology..."
-                style={{
-                  width: '100%',
-                  boxSizing: 'border-box',
-                  padding: '10px 12px',
-                  borderRadius: 'var(--radius-sm)',
-                  border: '1px solid var(--color-primary)',
-                  fontSize: 'var(--font-size-base)',
-                }}
-              />
-              {suggestions.length > 0 && (
-                <div
-                  style={{
-                    position: 'absolute',
-                    top: '100%',
-                    left: 0,
-                    right: 0,
-                    backgroundColor: 'var(--color-bg)',
-                    border: '1px solid var(--color-border)',
-                    borderRadius: 'var(--radius-sm)',
-                    zIndex: 5,
-                    boxShadow: 'var(--shadow-card)',
-                  }}
-                >
-                  {suggestions.map((s) => (
-                    <div key={s.name} style={{ padding: '10px 12px', fontSize: 'var(--font-size-sm)', cursor: 'pointer' }}>
-                      <strong>{s.name}</strong> <span style={{ color: 'var(--color-text-muted)' }}>{s.note}</span>
-                    </div>
-                  ))}
-                </div>
-              )}
-            </div>
-
-            <div style={{ display: 'flex', gap: 'var(--space-sm)', marginTop: 'var(--space-md)', flexWrap: 'wrap', alignItems: 'center' }}>
-              {QUICK_ADD.map((skill) => (
-                <span
-                  key={skill}
-                  style={{
-                    padding: '4px 12px',
-                    borderRadius: 999,
-                    border: '1px solid var(--color-border)',
-                    fontSize: 'var(--font-size-sm)',
-                    cursor: 'pointer',
-                  }}
-                >
-                  + {skill}
-                </span>
-              ))}
-              <span style={{ fontSize: 'var(--font-size-xs)', color: 'var(--color-text-muted)' }}>near your existing skills</span>
-            </div>
           </section>
 
           <aside style={{ flex: '1 1 320px', display: 'flex', flexDirection: 'column', gap: 'var(--space-lg)' }}>
@@ -289,37 +225,25 @@ function ProfileSkills() {
                 padding: 'var(--space-lg)',
               }}
             >
-              <label style={{ display: 'block', fontWeight: 600, marginBottom: 8 }}>Target role</label>
-              <select
+              <button
+                onClick={handleFindMatches}
                 style={{
-                  width: '100%',
-                  padding: '10px 12px',
+                  backgroundColor: 'var(--color-primary)',
+                  color: 'white',
+                  border: 'none',
+                  padding: '10px 18px',
                   borderRadius: 'var(--radius-sm)',
-                  border: '1px solid var(--color-border)',
-                  marginBottom: 'var(--space-md)',
+                  fontWeight: 600,
+                  cursor: 'pointer',
                 }}
               >
-                <option>Intern Frontend Developer</option>
-                <option>Junior Web Developer</option>
-                <option>QA Engineer</option>
-              </select>
-              <div style={{ display: 'flex', alignItems: 'center', gap: 'var(--space-md)' }}>
-                <Link to="/matches">
-                  <button
-                    style={{
-                      backgroundColor: 'var(--color-primary)',
-                      color: 'white',
-                      border: 'none',
-                      padding: '10px 18px',
-                      borderRadius: 'var(--radius-sm)',
-                      fontWeight: 600,
-                      cursor: 'pointer',
-                    }}
-                  >
-                    Find matches
-                  </button>
-                </Link>
-              </div>
+                Find matches
+              </button>
+              {findMatchesError && (
+                <p style={{ fontSize: 'var(--font-size-sm)', color: 'var(--color-danger)', marginTop: 'var(--space-sm)', marginBottom: 0 }}>
+                  {findMatchesError}
+                </p>
+              )}
             </div>
           </aside>
         </div>
