@@ -71,3 +71,11 @@ export function unsaveJob(jobId) {
 export function getSavedJobs() {
   return request('/api/saved')
 }
+
+export function logout() {
+  return request('/auth/logout', { method: 'POST' })
+}
+
+export function deleteAccount() {
+  return request('/api/account', { method: 'DELETE' })
+}

@@ -20,7 +20,11 @@ from fastapi.middleware.cors import CORSMiddleware
 from starlette.middleware.sessions import SessionMiddleware
 from starlette.responses import RedirectResponse
 
-from app.matching import get_job_skills_with_requirement, get_or_create_match
+from app.matching import (
+    get_job_skills_with_requirement,
+    get_or_create_match,
+    get_or_create_matches_bulk,
+)
 from app.models import CVUpload, Job, Match, SavedJob, SessionLocal, Skill, User, cv_skills
 from app.skill_extraction import extract_skills
 
@@ -137,6 +141,36 @@ def me(request: Request):
     return {"authenticated": bool(user_id), "user_id": user_id}
 
 
+@app.post("/auth/logout")
+def logout(request: Request):
+    request.session.pop("user_id", None)
+    return {"ok": True}
+
+
+@app.delete("/api/account")
+def delete_account(
+    request: Request, current_user: User = Depends(get_current_user)  # noqa: B008
+):
+    db = SessionLocal()
+    user_id = current_user.id
+
+    cv_ids = [
+        row.id for row in db.query(CVUpload.id).filter(CVUpload.user_id == user_id).all()
+    ]
+    if cv_ids:
+        db.execute(cv_skills.delete().where(cv_skills.c.cv_upload_id.in_(cv_ids)))
+        db.query(Match).filter(Match.cv_upload_id.in_(cv_ids)).delete(synchronize_session=False)
+        db.query(CVUpload).filter(CVUpload.id.in_(cv_ids)).delete(synchronize_session=False)
+
+    db.query(SavedJob).filter(SavedJob.user_id == user_id).delete(synchronize_session=False)
+    db.query(User).filter(User.id == user_id).delete(synchronize_session=False)
+    db.commit()
+    db.close()
+
+    request.session.pop("user_id", None)
+    return {"ok": True}
+
+
 def extract_text_from_pdf(file_bytes: bytes) -> str:
     text_parts = []
     with pdfplumber.open(io.BytesIO(file_bytes)) as pdf:
@@ -240,15 +274,6 @@ async def upload_cv(
 @app.delete("/api/cv/delete")
 def delete_cv(current_user: User = Depends(get_current_user)):  # noqa: B008
     db = SessionLocal()
-    # A plain `db.query(CVUpload)....delete()` looks right and even "works"
-    # against local SQLite (which doesn't enforce foreign keys by default),
-    # but fails against the real production Postgres database with a
-    # ForeignKeyViolation: cv_skills rows (and, once any matches have been
-    # computed, matches rows too) still reference the cv_uploads row being
-    # deleted. Confirmed by reproducing the exact failure in a sandbox test
-    # with foreign-key enforcement turned on, then verifying this fix
-    # resolves it cleanly. The bridge/match rows for this user's CV(s) have
-    # to be deleted first, then the CVUpload rows themselves.
     cv_ids = [
         row.id
         for row in db.query(CVUpload.id).filter(CVUpload.user_id == current_user.id).all()
@@ -303,9 +328,13 @@ def get_matches(
     cv_upload_id = latest_cv.id
     db.close()
 
+    matches_by_job_id = get_or_create_matches_bulk(
+        cv_upload_id, [job_id for job_id, *_ in job_rows]
+    )
+
     results = []
     for job_id, title, company, location in job_rows:
-        match = get_or_create_match(cv_upload_id, job_id)
+        match = matches_by_job_id[job_id]
         compatibility_percent = round(match.score * 100, 1)
         if compatibility_percent < min_score * 100:
             continue
