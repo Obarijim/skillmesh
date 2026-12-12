@@ -19,8 +19,59 @@ export function getMe() {
   return request('/api/me')
 }
 
+// The shared `request()` helper above throws a plain Error whose message is
+// "Request to <path> failed (<status>): <raw body text>" for any non-2xx
+// response. The backend's auth errors come back as JSON (e.g.
+// {"detail": "Invalid email or password"}), so this pulls the real status
+// code and message back out instead of showing that raw string to the user.
+// Falls back to a generic message if the body isn't JSON or doesn't match
+// the expected shape (e.g. a network failure, or the API being unreachable).
+export function parseApiError(error) {
+  const match = /\((\d+)\): ([\s\S]*)$/.exec((error && error.message) || '')
+  if (!match) {
+    return { status: null, detail: 'Something went wrong. Please try again.' }
+  }
+  const status = Number(match[1])
+  let detail = match[2]
+  try {
+    const parsed = JSON.parse(detail)
+    if (parsed && typeof parsed.detail === 'string') {
+      detail = parsed.detail
+    }
+  } catch {
+    // Body wasn't JSON - fall back to the raw text.
+  }
+  return { status, detail }
+}
+
 export function startAnonymousSession() {
   return request('/auth/session', { method: 'POST' })
+}
+
+export function signup({ name, email, password, acceptedTerms }) {
+  return request('/auth/signup', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      name,
+      email,
+      password,
+      accepted_terms: acceptedTerms,
+    }),
+  })
+}
+
+export function login({ email, password, remember }) {
+  return request('/auth/login', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ email, password, remember }),
+  })
+}
+
+export function getReturningUserHint(email) {
+  const query = new URLSearchParams({ email })
+  return request(`/auth/returning-user-hint?${query.toString()}`)
 }
 
 export function uploadResume(file, consent) {

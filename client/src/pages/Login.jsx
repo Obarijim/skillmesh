@@ -1,15 +1,64 @@
-import { Link } from 'react-router-dom'
+import { useEffect, useState } from 'react'
 import AuthTopBar from '../components/AuthTopBar'
 import { OAuthButton, Field } from '../components/AuthBits'
 import { API_BASE_URL } from '../config'
-import { startAnonymousSession } from '../api'
+import { login, getReturningUserHint, parseApiError } from '../api'
+
+const EMAIL_HINT_KEY = 'skillmesh_email_hint'
 
 // Screen 03 — Log in
 function Login() {
-  async function continueAnonymously() {
-  await startAnonymousSession()
-  window.location.href = '/profile'
-}
+  const [email, setEmail] = useState('')
+  const [password, setPassword] = useState('')
+  const [remember, setRemember] = useState(false)
+  const [submitting, setSubmitting] = useState(false)
+  const [error, setError] = useState('')
+
+  // Real version of the "N new matches since you last signed in" line. It
+  // only has something to show for a visitor who has signed in on this
+  // browser before (their email is stashed in localStorage on successful
+  // login/signup, below) - anyone else gets a generic line instead of a
+  // made-up number.
+  const [hint, setHint] = useState('Sign in to see what\u2019s new since your last visit.')
+
+  useEffect(() => {
+    const storedEmail = localStorage.getItem(EMAIL_HINT_KEY)
+    if (!storedEmail) return
+
+    let cancelled = false
+    getReturningUserHint(storedEmail)
+      .then((data) => {
+        if (cancelled) return
+        const count = data.new_jobs_count
+        setHint(
+          count > 0
+            ? `${count} new job posting${count === 1 ? '' : 's'} since you last signed in.`
+            : 'No new job postings since you last signed in.'
+        )
+      })
+      .catch(() => {
+        // Non-critical - leave the generic line in place.
+      })
+
+    return () => {
+      cancelled = true
+    }
+  }, [])
+
+  async function handleSubmit(e) {
+    e.preventDefault()
+    setError('')
+    setSubmitting(true)
+    try {
+      await login({ email, password, remember })
+      localStorage.setItem(EMAIL_HINT_KEY, email)
+      window.location.href = '/profile'
+    } catch (err) {
+      const { detail } = parseApiError(err)
+      setError(detail)
+      setSubmitting(false)
+    }
+  }
 
   return (
     <>
@@ -20,7 +69,7 @@ function Login() {
             Welcome back
           </h1>
           <p style={{ color: 'var(--color-text-muted)', marginBottom: 'var(--space-lg)' }}>
-            6 new matches since you last signed in.
+            {hint}
           </p>
 
           <div
@@ -33,7 +82,6 @@ function Login() {
             }}
           >
             <OAuthButton label="Continue with Google" href={`${API_BASE_URL}/auth/google/login`} />
-            <OAuthButton label="Continue with GitHub" />
 
             <div
               className="label-mono"
@@ -42,63 +90,58 @@ function Login() {
               or with email
             </div>
 
-            <Field label="Email" placeholder="j.reyes@student.edu" />
-            <Field
-              label="Password"
-              type="password"
-              action="Show"
-              topRight={
-                <Link to="#" style={{ fontSize: 'var(--font-size-xs)', color: 'var(--color-primary)' }}>
-                  Forgot password?
-                </Link>
-              }
-            />
+            <form onSubmit={handleSubmit}>
+              <Field
+                label="Email"
+                type="email"
+                placeholder="j.reyes@student.edu"
+                value={email}
+                onChange={(e) => setEmail(e.target.value)}
+              />
+              <Field
+                label="Password"
+                type="password"
+                value={password}
+                onChange={(e) => setPassword(e.target.value)}
+              />
 
-            <label
-              style={{
-                display: 'flex',
-                gap: 'var(--space-sm)',
-                fontSize: 'var(--font-size-sm)',
-                color: 'var(--color-text-muted)',
-                margin: 'var(--space-md) 0',
-              }}
-            >
-              <input type="checkbox" />
-              Keep me signed in on this device
-            </label>
+              <label
+                style={{
+                  display: 'flex',
+                  gap: 'var(--space-sm)',
+                  fontSize: 'var(--font-size-sm)',
+                  color: 'var(--color-text-muted)',
+                  margin: 'var(--space-md) 0',
+                }}
+              >
+                <input type="checkbox" checked={remember} onChange={(e) => setRemember(e.target.checked)} />
+                Keep me signed in on this device
+              </label>
 
-            <button
-              style={{
-                width: '100%',
-                backgroundColor: 'var(--color-primary)',
-                color: 'white',
-                border: 'none',
-                padding: '12px',
-                borderRadius: 'var(--radius-sm)',
-                fontWeight: 600,
-                cursor: 'pointer',
-              }}
-            >
-              Log in
-            </button>
+              {error && (
+                <p style={{ color: 'var(--color-danger, #c0392b)', fontSize: 'var(--font-size-sm)', marginBottom: 'var(--space-md)' }}>
+                  {error}
+                </p>
+              )}
 
-            <button
-              type="button"
-              onClick={continueAnonymously}
-              style={{
-                width: '100%',
-                backgroundColor: 'transparent',
-                color: 'var(--color-text-muted)',
-                border: 'none',
-                padding: '10px',
-                marginTop: 'var(--space-sm)',
-                fontSize: 'var(--font-size-xs)',
-                cursor: 'pointer',
-                textDecoration: 'underline',
-              }}
-            >
-              Continue without signing in
-            </button>
+              <button
+                type="submit"
+                disabled={submitting}
+                style={{
+                  width: '100%',
+                  backgroundColor: 'var(--color-primary)',
+                  color: 'white',
+                  border: 'none',
+                  padding: '12px',
+                  borderRadius: 'var(--radius-sm)',
+                  fontWeight: 600,
+                  cursor: submitting ? 'default' : 'pointer',
+                  opacity: submitting ? 0.7 : 1,
+                }}
+              >
+                {submitting ? 'Logging in\u2026' : 'Log in'}
+              </button>
+            </form>
           </div>
         </div>
       </main>

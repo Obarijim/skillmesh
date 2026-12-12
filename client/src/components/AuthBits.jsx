@@ -1,4 +1,6 @@
-export function OAuthButton({ label, href }) {
+import { useState } from 'react'
+
+export function OAuthButton({ label, href, onClick }) {
   const style = {
     width: '100%',
     display: 'flex',
@@ -26,13 +28,23 @@ export function OAuthButton({ label, href }) {
     />
   )
   return href ? (
-    <a href={href} style={style}>{dot}{label}</a>
+    <a href={href} onClick={onClick} style={style}>{dot}{label}</a>
   ) : (
-    <button type="button" style={style}>{dot}{label}</button>
+    <button type="button" onClick={onClick} style={style}>{dot}{label}</button>
   )
 }
 
 export function Field({ label, type = 'text', placeholder, value, onChange, action, topRight }) {
+  // Password fields get a real show/hide toggle. Any `action` text passed in
+  // for a password field is ignored in favor of this - it used to be a
+  // static "Show" label with no onClick at all. Non-password fields keep
+  // the old behavior exactly (whatever `action` text the caller passes,
+  // rendered as plain text with no click handler).
+  const [visible, setVisible] = useState(false)
+  const isPassword = type === 'password'
+  const effectiveType = isPassword ? (visible ? 'text' : 'password') : type
+  const effectiveAction = isPassword ? (visible ? 'Hide' : 'Show') : action
+
   return (
     <div style={{ marginBottom: 'var(--space-md)' }}>
       <div style={{ display: 'flex', justifyContent: 'space-between', marginBottom: 4 }}>
@@ -41,7 +53,7 @@ export function Field({ label, type = 'text', placeholder, value, onChange, acti
       </div>
       <div style={{ position: 'relative' }}>
         <input
-          type={type}
+          type={effectiveType}
           placeholder={placeholder}
           value={value}
           onChange={onChange}
@@ -54,8 +66,9 @@ export function Field({ label, type = 'text', placeholder, value, onChange, acti
             fontSize: 'var(--font-size-base)',
           }}
         />
-        {action && (
+        {effectiveAction && (
           <span
+            onClick={isPassword ? () => setVisible((v) => !v) : undefined}
             style={{
               position: 'absolute',
               right: 12,
@@ -63,10 +76,11 @@ export function Field({ label, type = 'text', placeholder, value, onChange, acti
               transform: 'translateY(-50%)',
               fontSize: 'var(--font-size-xs)',
               color: 'var(--color-primary)',
-              cursor: 'pointer',
+              cursor: isPassword ? 'pointer' : 'default',
+              userSelect: 'none',
             }}
           >
-            {action}
+            {effectiveAction}
           </span>
         )}
       </div>
