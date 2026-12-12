@@ -7,7 +7,16 @@ import time
 # pattern used in production code.
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 
-from app.main import Base, CVUpload, Job, SessionLocal, Skill, User, engine, job_skills  # noqa: E402
+from app.main import (  # noqa: E402
+    Base,
+    CVUpload,
+    Job,
+    SessionLocal,
+    Skill,
+    User,
+    engine,
+    job_skills,
+)
 from app.matching import get_or_create_match  # noqa: E402
 
 # Start from a clean local test database for this run.
