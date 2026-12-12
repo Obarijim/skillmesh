@@ -1,9 +1,56 @@
 import { API_BASE_URL } from './config'
 
+// --- Bearer-token auth -----------------------------------------------------
+// Why a token in localStorage instead of the cookie this used to rely on:
+// the frontend (vercel.app) and backend (onrender.com) are different
+// origins, which made our old session cookie a third-party cookie from the
+// browser's point of view. Browsers increasingly block those outright
+// (Chrome does by default in Incognito, and is rolling it out more broadly) -
+// when that happens, login/signup succeed on the server but the browser
+// silently refuses to store or resend the cookie, so the user bounces back
+// to the login page even with the correct password. A token sent as a
+// normal `Authorization` header has no cookie policy applied to it at all.
+// See server/app/auth_tokens.py for the matching server-side half of this.
+const AUTH_TOKEN_KEY = 'skillmesh_auth_token'
+
+export function getAuthToken() {
+  try {
+    return localStorage.getItem(AUTH_TOKEN_KEY)
+  } catch {
+    // Some private-browsing modes / lockdown settings throw on localStorage
+    // access rather than simply being unavailable - treat that the same as
+    // "no token stored" instead of crashing the app.
+    return null
+  }
+}
+
+export function setAuthToken(token) {
+  try {
+    if (token) {
+      localStorage.setItem(AUTH_TOKEN_KEY, token)
+    } else {
+      localStorage.removeItem(AUTH_TOKEN_KEY)
+    }
+  } catch {
+    // Can't persist it - nothing more to do here; the rest of this page load
+    // still works off the in-memory value that triggered this call.
+  }
+}
+
+export function clearAuthToken() {
+  setAuthToken(null)
+}
+
 async function request(path, options = {}) {
+  const token = getAuthToken()
+  const headers = { ...(options.headers || {}) }
+  if (token) {
+    headers['Authorization'] = `Bearer ${token}`
+  }
+
   const response = await fetch(`${API_BASE_URL}${path}`, {
-    credentials: 'include',
     ...options,
+    headers,
   })
 
   if (!response.ok) {
@@ -45,7 +92,10 @@ export function parseApiError(error) {
 }
 
 export function startAnonymousSession() {
-  return request('/auth/session', { method: 'POST' })
+  return request('/auth/session', { method: 'POST' }).then((data) => {
+    if (data && data.token) setAuthToken(data.token)
+    return data
+  })
 }
 
 export function signup({ name, email, password, acceptedTerms }) {
@@ -58,6 +108,9 @@ export function signup({ name, email, password, acceptedTerms }) {
       password,
       accepted_terms: acceptedTerms,
     }),
+  }).then((data) => {
+    if (data && data.token) setAuthToken(data.token)
+    return data
   })
 }
 
@@ -66,6 +119,9 @@ export function login({ email, password, remember }) {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ email, password, remember }),
+  }).then((data) => {
+    if (data && data.token) setAuthToken(data.token)
+    return data
   })
 }
 
@@ -124,9 +180,19 @@ export function getSavedJobs() {
 }
 
 export function logout() {
+  // Tokens are stateless and can't be revoked server-side (see
+  // server/app/auth_tokens.py), so signing out is really a client-side
+  // action: forget the token so this browser stops sending it. Still ping
+  // the backend for symmetry, but a network hiccup there should never stop
+  // the user from actually being signed out locally.
   return request('/auth/logout', { method: 'POST' })
+    .catch(() => {})
+    .finally(() => clearAuthToken())
 }
 
 export function deleteAccount() {
-  return request('/api/account', { method: 'DELETE' })
+  return request('/api/account', { method: 'DELETE' }).then((data) => {
+    clearAuthToken()
+    return data
+  })
 }

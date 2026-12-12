@@ -2,6 +2,7 @@ import io
 import os
 import uuid
 from datetime import datetime, timedelta
+from urllib.parse import quote
 
 import pdfplumber
 from authlib.integrations.starlette_client import OAuth
@@ -11,6 +12,7 @@ from fastapi import (
     FastAPI,
     File,
     Form,
+    Header,
     HTTPException,
     Query,
     Request,
@@ -21,12 +23,22 @@ from pydantic import BaseModel
 from starlette.middleware.sessions import SessionMiddleware
 from starlette.responses import RedirectResponse
 
+from app.auth_tokens import decode_token, issue_token, make_serializer
 from app.matching import (
     get_job_skills_with_requirement,
     get_or_create_match,
     get_or_create_matches_bulk,
 )
-from app.models import CVUpload, Job, Match, SavedJob, SessionLocal, Skill, User, cv_skills
+from app.models import (
+    CVUpload,
+    Job,
+    Match,
+    SavedJob,
+    SessionLocal,
+    Skill,
+    User,
+    cv_skills,
+)
 from app.passwords import hash_password, verify_password
 from app.skill_extraction import extract_skills
 
@@ -41,16 +53,12 @@ REDACTED_RAW_TEXT_PLACEHOLDER = (
     "not retained per data-minimization policy]"
 )
 
-# Starlette's SessionMiddleware has exactly one cookie lifetime for the
-# whole app - there's no way to set a different Max-Age per login. So "Keep
-# me signed in" is NOT implemented as "cookie dies when the browser closes
-# vs. doesn't" (that would need replacing SessionMiddleware's cookie
-# handling entirely). Instead: the cookie itself always lives for
-# SESSION_COOKIE_MAX_AGE (long), and get_current_user() enforces a second,
-# shorter, app-level expiry on top of it for logins where "remember" wasn't
-# checked - see SHORT_SESSION_MAX_AGE below. Google and anonymous sessions
-# never set the "short_session" flag, so this doesn't change their
-# behavior at all.
+# "Keep me signed in" is enforced the same way it always was: every issued
+# token lives for SESSION_COOKIE_MAX_AGE (long) no matter what, and on top
+# of that, get_current_user() applies a second, shorter expiry
+# (SHORT_SESSION_MAX_AGE) for logins where "remember" wasn't checked. Google
+# and anonymous sessions always issue remember=True tokens, so this doesn't
+# change their behavior at all.
 SESSION_COOKIE_MAX_AGE = 60 * 60 * 24 * 30  # 30 days
 SHORT_SESSION_MAX_AGE = timedelta(hours=24)
 
@@ -63,6 +71,13 @@ app.add_middleware(
     allow_methods=["*"],
     allow_headers=["*"],
 )
+# Kept for Authlib's Google OAuth flow ONLY - it stores CSRF state in
+# request.session between the redirect to Google and the callback, and that
+# round trip happens entirely via full-page navigations on THIS backend's
+# own domain, so that cookie is first-party in that context and was never
+# part of the cross-origin cookie problem below. Our own app's auth
+# (user_id, "remember", etc.) no longer touches request.session at all -
+# see app/auth_tokens.py for why and what replaced it.
 app.add_middleware(
     SessionMiddleware,
     secret_key=SESSION_SECRET,
@@ -81,30 +96,25 @@ if GOOGLE_CLIENT_ID:
         client_kwargs={"scope": "openid email profile"},
     )
 
+auth_serializer = make_serializer(SESSION_SECRET)
 
-def get_current_user(request: Request) -> User:
-    user_id = request.session.get("user_id")
-    if not user_id:
+
+def get_current_user(authorization: str | None = Header(default=None)) -> User:
+    if not authorization or not authorization.startswith("Bearer "):
         raise HTTPException(status_code=401, detail="Not signed in")
 
-    # Only logins made with "Keep me signed in" unchecked set this flag (see
-    # /auth/login) - Google and anonymous sessions never do, so this block
-    # is a no-op for them regardless of how old the session is.
-    if request.session.get("short_session"):
-        login_at_str = request.session.get("login_at")
-        login_at = None
-        if login_at_str:
-            try:
-                login_at = datetime.fromisoformat(login_at_str)
-            except ValueError:
-                login_at = None
-        if not login_at or datetime.utcnow() - login_at > SHORT_SESSION_MAX_AGE:
-            request.session.pop("user_id", None)
-            request.session.pop("short_session", None)
-            request.session.pop("login_at", None)
-            raise HTTPException(
-                status_code=401, detail="Session expired, please sign in again"
-            )
+    decoded = decode_token(auth_serializer, authorization[len("Bearer "):])
+    if decoded is None:
+        raise HTTPException(status_code=401, detail="Not signed in")
+    user_id, remember, issued_at = decoded
+
+    age = datetime.utcnow() - issued_at
+    if age > timedelta(seconds=SESSION_COOKIE_MAX_AGE) or (
+        not remember and age > SHORT_SESSION_MAX_AGE
+    ):
+        raise HTTPException(
+            status_code=401, detail="Session expired, please sign in again"
+        )
 
     db = SessionLocal()
     user = db.query(User).filter(User.id == user_id).first()
@@ -113,6 +123,18 @@ def get_current_user(request: Request) -> User:
     if not user:
         raise HTTPException(status_code=401, detail="Not signed in")
     return user
+
+
+def get_current_user_optional(
+    authorization: str | None = Header(default=None),
+) -> User | None:
+    """Same checks as get_current_user, but returns None instead of raising
+    - used only by /api/me, which has to answer gracefully for a signed-out
+    visitor rather than error out."""
+    try:
+        return get_current_user(authorization)
+    except HTTPException:
+        return None
 
 
 @app.get("/")
@@ -153,29 +175,45 @@ async def google_callback(request: Request):
         user.name = userinfo.get("name")
         db.commit()
         db.refresh(user)
+    user_id, user_email = user.id, user.email
     db.close()
 
-    request.session["user_id"] = user.id
-    return RedirectResponse(url=f"{FRONTEND_URL}/profile")
+    # Google logins never had the "short session" concept even under the
+    # old cookie scheme, so remember=True always, matching prior behavior.
+    # This whole flow is a full-page redirect with no JSON response body, so
+    # the token can't come back as JSON the way email/password login does -
+    # it rides along as a URL query param instead, and /auth/callback on the
+    # frontend picks it up and stores it before continuing to /profile.
+    auth_token = issue_token(auth_serializer, user_id, remember=True)
+    redirect_url = (
+        f"{FRONTEND_URL}/auth/callback"
+        f"?token={quote(auth_token)}&email={quote(user_email or '')}"
+    )
+    return RedirectResponse(url=redirect_url)
 
 
 @app.post("/auth/session")
-def create_anonymous_session(request: Request):
+def create_anonymous_session():
     db = SessionLocal()
     user = User(session_id=str(uuid.uuid4()))
     db.add(user)
     db.commit()
     db.refresh(user)
+    user_id = user.id
     db.close()
 
-    request.session["user_id"] = user.id
-    return {"ok": True}
+    # Anonymous sessions never had the "short session" concept either, same
+    # reasoning as Google logins above.
+    auth_token = issue_token(auth_serializer, user_id, remember=True)
+    return {"ok": True, "token": auth_token}
 
 
 @app.get("/api/me")
-def me(request: Request):
-    user_id = request.session.get("user_id")
-    return {"authenticated": bool(user_id), "user_id": user_id}
+def me(current_user: User | None = Depends(get_current_user_optional)):
+    return {
+        "authenticated": current_user is not None,
+        "user_id": current_user.id if current_user else None,
+    }
 
 
 class SignupBody(BaseModel):
@@ -195,7 +233,7 @@ MIN_PASSWORD_LENGTH = 8
 
 
 @app.post("/auth/signup")
-def signup(body: SignupBody, request: Request):
+def signup(body: SignupBody):
     email = body.email.strip().lower()
     name = body.name.strip()
 
@@ -230,20 +268,18 @@ def signup(body: SignupBody, request: Request):
     db.add(user)
     db.commit()
     db.refresh(user)
+    user_id, user_name, user_email = user.id, user.name, user.email
     db.close()
 
-    request.session["user_id"] = user.id
-    # No short_session flag here - signing up is not the "remember me"
-    # checkbox's concern, so a brand-new account gets the same full-length
-    # session Google/anonymous logins already get.
-    request.session.pop("short_session", None)
-    request.session.pop("login_at", None)
-
-    return {"ok": True, "name": user.name, "email": user.email}
+    # remember=True here - signing up is not the "remember me" checkbox's
+    # concern, so a brand-new account gets the same full-length session
+    # Google/anonymous logins already get.
+    auth_token = issue_token(auth_serializer, user_id, remember=True)
+    return {"ok": True, "name": user_name, "email": user_email, "token": auth_token}
 
 
 @app.post("/auth/login")
-def login(body: LoginBody, request: Request):
+def login(body: LoginBody):
     email = body.email.strip().lower()
 
     db = SessionLocal()
@@ -270,19 +306,14 @@ def login(body: LoginBody, request: Request):
     user_id, user_name, user_email = user.id, user.name, user.email
     db.close()
 
-    request.session["user_id"] = user_id
-    if body.remember:
-        request.session.pop("short_session", None)
-        request.session.pop("login_at", None)
-    else:
-        request.session["short_session"] = True
-        request.session["login_at"] = datetime.utcnow().isoformat()
+    auth_token = issue_token(auth_serializer, user_id, remember=body.remember)
 
     return {
         "ok": True,
         "name": user_name,
         "email": user_email,
         "new_jobs_since_last_login": new_jobs_count,
+        "token": auth_token,
     }
 
 
@@ -312,18 +343,18 @@ def returning_user_hint(email: str = Query(...)):
 
 
 @app.post("/auth/logout")
-def logout(request: Request):
-    # Session cookies are opaque to the browser (SessionMiddleware signs and
-    # encrypts the payload), so there's nothing server-side to delete beyond
-    # clearing this key - the client still holds the cookie, it just no
-    # longer resolves to a signed-in user_id.
-    request.session.pop("user_id", None)
+def logout():
+    # Tokens are stateless (signed and verified client-side storage, not a
+    # server-held session), so there's nothing server-side to invalidate -
+    # logging out means the frontend deletes its own stored token (see
+    # logout() in api.js). This endpoint is kept so the frontend always has
+    # a consistent call to make, but it will always succeed.
     return {"ok": True}
 
 
 @app.delete("/api/account")
 def delete_account(
-    request: Request, current_user: User = Depends(get_current_user)  # noqa: B008
+    current_user: User = Depends(get_current_user),  # noqa: B008
 ):
     db = SessionLocal()
     user_id = current_user.id
@@ -345,7 +376,6 @@ def delete_account(
     db.commit()
     db.close()
 
-    request.session.pop("user_id", None)
     return {"ok": True}
 
 
