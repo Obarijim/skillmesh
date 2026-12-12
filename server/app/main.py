@@ -1,7 +1,7 @@
 import io
 import os
 import uuid
-from datetime import datetime
+from datetime import datetime, timedelta
 
 import pdfplumber
 from authlib.integrations.starlette_client import OAuth
@@ -17,6 +17,7 @@ from fastapi import (
     UploadFile,
 )
 from fastapi.middleware.cors import CORSMiddleware
+from pydantic import BaseModel
 from starlette.middleware.sessions import SessionMiddleware
 from starlette.responses import RedirectResponse
 
@@ -26,6 +27,7 @@ from app.matching import (
     get_or_create_matches_bulk,
 )
 from app.models import CVUpload, Job, Match, SavedJob, SessionLocal, Skill, User, cv_skills
+from app.passwords import hash_password, verify_password
 from app.skill_extraction import extract_skills
 
 SESSION_SECRET = os.environ.get("SESSION_SECRET", "dev-only-secret-change-me")
@@ -39,6 +41,19 @@ REDACTED_RAW_TEXT_PLACEHOLDER = (
     "not retained per data-minimization policy]"
 )
 
+# Starlette's SessionMiddleware has exactly one cookie lifetime for the
+# whole app - there's no way to set a different Max-Age per login. So "Keep
+# me signed in" is NOT implemented as "cookie dies when the browser closes
+# vs. doesn't" (that would need replacing SessionMiddleware's cookie
+# handling entirely). Instead: the cookie itself always lives for
+# SESSION_COOKIE_MAX_AGE (long), and get_current_user() enforces a second,
+# shorter, app-level expiry on top of it for logins where "remember" wasn't
+# checked - see SHORT_SESSION_MAX_AGE below. Google and anonymous sessions
+# never set the "short_session" flag, so this doesn't change their
+# behavior at all.
+SESSION_COOKIE_MAX_AGE = 60 * 60 * 24 * 30  # 30 days
+SHORT_SESSION_MAX_AGE = timedelta(hours=24)
+
 app = FastAPI()
 
 app.add_middleware(
@@ -51,6 +66,7 @@ app.add_middleware(
 app.add_middleware(
     SessionMiddleware,
     secret_key=SESSION_SECRET,
+    max_age=SESSION_COOKIE_MAX_AGE,
     same_site="none",
     https_only=True,
 )
@@ -70,6 +86,25 @@ def get_current_user(request: Request) -> User:
     user_id = request.session.get("user_id")
     if not user_id:
         raise HTTPException(status_code=401, detail="Not signed in")
+
+    # Only logins made with "Keep me signed in" unchecked set this flag (see
+    # /auth/login) - Google and anonymous sessions never do, so this block
+    # is a no-op for them regardless of how old the session is.
+    if request.session.get("short_session"):
+        login_at_str = request.session.get("login_at")
+        login_at = None
+        if login_at_str:
+            try:
+                login_at = datetime.fromisoformat(login_at_str)
+            except ValueError:
+                login_at = None
+        if not login_at or datetime.utcnow() - login_at > SHORT_SESSION_MAX_AGE:
+            request.session.pop("user_id", None)
+            request.session.pop("short_session", None)
+            request.session.pop("login_at", None)
+            raise HTTPException(
+                status_code=401, detail="Session expired, please sign in again"
+            )
 
     db = SessionLocal()
     user = db.query(User).filter(User.id == user_id).first()
@@ -113,6 +148,8 @@ async def google_callback(request: Request):
         db.commit()
         db.refresh(user)
     elif userinfo.get("name") and user.name != userinfo.get("name"):
+        # Keep the stored name in sync with Google's, and backfill it for
+        # users created before this column existed.
         user.name = userinfo.get("name")
         db.commit()
         db.refresh(user)
@@ -141,8 +178,145 @@ def me(request: Request):
     return {"authenticated": bool(user_id), "user_id": user_id}
 
 
+class SignupBody(BaseModel):
+    name: str = ""
+    email: str
+    password: str
+    accepted_terms: bool = False
+
+
+class LoginBody(BaseModel):
+    email: str
+    password: str
+    remember: bool = False
+
+
+MIN_PASSWORD_LENGTH = 8
+
+
+@app.post("/auth/signup")
+def signup(body: SignupBody, request: Request):
+    email = body.email.strip().lower()
+    name = body.name.strip()
+
+    # Mirrors the frontend's own check (SignUp.jsx blocks submission client
+    # side too), but a backend that only trusts the client isn't really
+    # enforcing anything - this is the real, unbypassable copy of that rule.
+    if not body.accepted_terms:
+        raise HTTPException(
+            status_code=400, detail="You must accept the terms of use to sign up"
+        )
+    if "@" not in email or len(email) < 3:
+        raise HTTPException(status_code=400, detail="Enter a valid email address")
+    if len(body.password) < MIN_PASSWORD_LENGTH:
+        raise HTTPException(
+            status_code=400,
+            detail=f"Password must be at least {MIN_PASSWORD_LENGTH} characters",
+        )
+
+    db = SessionLocal()
+    existing = db.query(User).filter(User.email == email).first()
+    if existing:
+        db.close()
+        raise HTTPException(
+            status_code=409, detail="An account with this email already exists"
+        )
+
+    user = User(
+        email=email,
+        name=name or None,
+        password_hash=hash_password(body.password),
+    )
+    db.add(user)
+    db.commit()
+    db.refresh(user)
+    db.close()
+
+    request.session["user_id"] = user.id
+    # No short_session flag here - signing up is not the "remember me"
+    # checkbox's concern, so a brand-new account gets the same full-length
+    # session Google/anonymous logins already get.
+    request.session.pop("short_session", None)
+    request.session.pop("login_at", None)
+
+    return {"ok": True, "name": user.name, "email": user.email}
+
+
+@app.post("/auth/login")
+def login(body: LoginBody, request: Request):
+    email = body.email.strip().lower()
+
+    db = SessionLocal()
+    user = db.query(User).filter(User.email == email).first()
+
+    # Deliberately the same vague message whether the email doesn't exist,
+    # belongs to a Google-only account with no password set, or the
+    # password is just wrong - not confirming which case it is is standard
+    # practice, not an oversight.
+    if not user or not user.password_hash or not verify_password(body.password, user.password_hash):
+        db.close()
+        raise HTTPException(status_code=401, detail="Invalid email or password")
+
+    # Count jobs added since this user's previous login (or since their
+    # account was created, if this is their first login ever) BEFORE
+    # overwriting last_login_at with "now" - this is the real number behind
+    # the login page's "N new job postings since you last signed in" line.
+    baseline = user.last_login_at or user.created_at
+    new_jobs_count = db.query(Job).filter(Job.last_refreshed > baseline).count() if baseline else 0
+
+    user.last_login_at = datetime.utcnow()
+    db.commit()
+    db.refresh(user)
+    user_id, user_name, user_email = user.id, user.name, user.email
+    db.close()
+
+    request.session["user_id"] = user_id
+    if body.remember:
+        request.session.pop("short_session", None)
+        request.session.pop("login_at", None)
+    else:
+        request.session["short_session"] = True
+        request.session["login_at"] = datetime.utcnow().isoformat()
+
+    return {
+        "ok": True,
+        "name": user_name,
+        "email": user_email,
+        "new_jobs_since_last_login": new_jobs_count,
+    }
+
+
+@app.get("/auth/returning-user-hint")
+def returning_user_hint(email: str = Query(...)):
+    """
+    Powers the login page's "N new job postings since you last signed in"
+    line, which has to show BEFORE this request's own visitor has signed
+    in. The frontend stores (in localStorage, not a cookie - this is not an
+    auth mechanism) which email last completed a login/signup on this
+    browser, and asks here, unauthenticated, "how many jobs appeared since
+    that email's last login." Returns only a count, never the account's
+    name or any other field - a near-zero-stakes, low-detail answer even
+    for an email with no account at all (returns 0 either way), rather than
+    a real per-user feed behind no authentication at all.
+    """
+    db = SessionLocal()
+    user = db.query(User).filter(User.email == email.strip().lower()).first()
+    if not user:
+        db.close()
+        return {"new_jobs_count": 0}
+
+    baseline = user.last_login_at or user.created_at
+    count = db.query(Job).filter(Job.last_refreshed > baseline).count() if baseline else 0
+    db.close()
+    return {"new_jobs_count": count}
+
+
 @app.post("/auth/logout")
 def logout(request: Request):
+    # Session cookies are opaque to the browser (SessionMiddleware signs and
+    # encrypts the payload), so there's nothing server-side to delete beyond
+    # clearing this key - the client still holds the cookie, it just no
+    # longer resolves to a signed-in user_id.
     request.session.pop("user_id", None)
     return {"ok": True}
 
@@ -154,6 +328,10 @@ def delete_account(
     db = SessionLocal()
     user_id = current_user.id
 
+    # Same foreign-key ordering fix as delete_cv: clear every row that
+    # references this user's data before removing the parent rows, so this
+    # works against the real Postgres database (which enforces foreign
+    # keys), not just against local SQLite (which doesn't by default).
     cv_ids = [
         row.id for row in db.query(CVUpload.id).filter(CVUpload.user_id == user_id).all()
     ]
@@ -238,12 +416,16 @@ async def upload_cv(
             ),
         )
 
+    # raw_text is used here, in memory, to find the candidate's skills...
     skill_names = extract_skills(raw_text)
 
     db = SessionLocal()
     cv_upload = CVUpload(
         user_id=current_user.id,
         filename=filename,
+        # ...but the real extracted text is never written to the database.
+        # GDPR data-minimization: only the structured skill profile below is
+        # kept long-term, not the raw CV content itself.
         raw_text=REDACTED_RAW_TEXT_PLACEHOLDER,
         consent_given=datetime.utcnow(),
     )
@@ -274,6 +456,15 @@ async def upload_cv(
 @app.delete("/api/cv/delete")
 def delete_cv(current_user: User = Depends(get_current_user)):  # noqa: B008
     db = SessionLocal()
+    # A plain `db.query(CVUpload)....delete()` looks right and even "works"
+    # against local SQLite (which doesn't enforce foreign keys by default),
+    # but fails against the real production Postgres database with a
+    # ForeignKeyViolation: cv_skills rows (and, once any matches have been
+    # computed, matches rows too) still reference the cv_uploads row being
+    # deleted. Confirmed by reproducing the exact failure in a sandbox test
+    # with foreign-key enforcement turned on, then verifying this fix
+    # resolves it cleanly. The bridge/match rows for this user's CV(s) have
+    # to be deleted first, then the CVUpload rows themselves.
     cv_ids = [
         row.id
         for row in db.query(CVUpload.id).filter(CVUpload.user_id == current_user.id).all()
@@ -322,12 +513,18 @@ def get_matches(
         for s in db.query(SavedJob).filter(SavedJob.user_id == current_user.id).all()
     }
 
+    # Capture plain data out of each Job row before the session closes, to
+    # avoid the DetachedInstanceError caught during Day 7 testing.
     job_rows = [
         (job.id, job.title, job.company, job.location) for job in jobs
     ]
     cv_upload_id = latest_cv.id
     db.close()
 
+    # One bulk call instead of one get_or_create_match() call per job - the
+    # old per-job loop re-encoded this CV's own skill list from scratch on
+    # every single job (up to ~95 times for the current dataset), which was
+    # confirmed to be the actual cause of the slow first load of this page.
     matches_by_job_id = get_or_create_matches_bulk(
         cv_upload_id, [job_id for job_id, *_ in job_rows]
     )
@@ -471,6 +668,8 @@ def get_saved_jobs(
         job.id: job for job in db.query(Job).filter(Job.id.in_(job_ids)).all()
     } if job_ids else {}
 
+    # A SavedJob row can outlive the Job it points to if a job is ever
+    # removed from the dataset - skip those rather than erroring.
     saved_data = [
         (row.job_id, jobs_by_id[row.job_id].title, jobs_by_id[row.job_id].company,
          jobs_by_id[row.job_id].location, row.created_at)
