@@ -1,8 +1,36 @@
-import { Link } from 'react-router-dom'
+import { useEffect, useState } from 'react'
+import { Link, Navigate } from 'react-router-dom'
 import Navbar from '../components/Navbar'
+import { getMe } from '../api'
 
 // Screen 01 — Welcome
 function Home() {
+  // Mirrors ProtectedRoute's own check (components/ProtectedRoute.jsx): an
+  // already-authenticated visitor landing on "/" - including someone who
+  // checked "Keep me signed in on this device" and is just reopening the
+  // site - should never see this logged-out marketing page, they should
+  // land straight on their profile instead. Previously this page hardcoded
+  // `authed={false}` below with no real check at all, so a signed-in user
+  // always saw the logged-out landing page no matter what.
+  const [status, setStatus] = useState('checking') // 'checking' | 'authed' | 'unauthed'
+
+  useEffect(() => {
+    let active = true
+    getMe()
+      .then((data) => {
+        if (active) setStatus(data.authenticated ? 'authed' : 'unauthed')
+      })
+      .catch(() => {
+        if (active) setStatus('unauthed')
+      })
+    return () => {
+      active = false
+    }
+  }, [])
+
+  if (status === 'checking') return null
+  if (status === 'authed') return <Navigate to="/profile" replace />
+
   return (
     <>
       <Navbar authed={false} />
