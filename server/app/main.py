@@ -532,7 +532,13 @@ def get_matches(
             status_code=404, detail="Upload a CV before viewing job matches"
         )
 
-    jobs_query = db.query(Job)
+    # Jobs with no apply_link stored (JSearch sometimes returns none) are
+    # dead ends for the user - they'd see a disabled "Apply" button with no
+    # way forward - so they're excluded from matches entirely rather than
+    # shown. A one-off cleanup script (scripts/remove_jobs_without_apply_link.py)
+    # removes the ones already in the database; this filter stops any future
+    # load from ever surfacing one again.
+    jobs_query = db.query(Job).filter(Job.apply_link.isnot(None))
     if q:
         like_pattern = f"%{q}%"
         jobs_query = jobs_query.filter(Job.title.ilike(like_pattern))

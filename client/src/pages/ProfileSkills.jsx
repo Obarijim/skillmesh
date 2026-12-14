@@ -150,31 +150,35 @@ function ProfileSkills() {
 
             <span
               onClick={handleDeleteData}
-              style={{ color: 'var(--color-danger)', fontSize: 'var(--font-size-xs)', cursor: 'pointer', display: 'inline-block', marginBottom: 'var(--space-md)' }}
+              style={{
+                display: 'inline-block',
+                marginBottom: 'var(--space-md)',
+                padding: '6px 12px',
+                border: '1px solid var(--color-danger)',
+                borderRadius: 'var(--radius-sm)',
+                color: 'var(--color-danger)',
+                fontSize: 'var(--font-size-xs)',
+                fontWeight: 700,
+                cursor: 'pointer',
+              }}
             >
               Delete my uploaded CV data
             </span>
 
             {uploadStatus === 'uploading' && (
-              <p style={{ fontSize: 'var(--font-size-sm)', color: 'var(--color-text-muted)', marginBottom: 'var(--space-md)' }}>
-                Uploading and extracting text…
-              </p>
+              <StatusBox tone="neutral">Uploading and extracting text…</StatusBox>
             )}
             {uploadStatus === 'deleting' && (
-              <p style={{ fontSize: 'var(--font-size-sm)', color: 'var(--color-text-muted)', marginBottom: 'var(--space-md)' }}>
-                Deleting your stored CV data…
-              </p>
+              <StatusBox tone="neutral">Deleting your stored CV data…</StatusBox>
             )}
             {uploadStatus && uploadStatus.ok === true && (
-              <p style={{ fontSize: 'var(--font-size-sm)', color: 'var(--color-primary)', marginBottom: 'var(--space-md)' }}>
+              <StatusBox tone="success">
                 Resume processed — {uploadStatus.characters} characters of text extracted. Your skills list on the
                 right has been updated.
-              </p>
+              </StatusBox>
             )}
             {uploadStatus && uploadStatus.ok === false && (
-              <p style={{ fontSize: 'var(--font-size-sm)', color: 'var(--color-danger)', marginBottom: 'var(--space-md)' }}>
-                Couldn't process that file: {uploadStatus.error}
-              </p>
+              <StatusBox tone="error">Couldn't process that file: {uploadStatus.error}</StatusBox>
             )}
           </section>
 
@@ -240,15 +244,42 @@ function ProfileSkills() {
                 Find matches
               </button>
               {findMatchesError && (
-                <p style={{ fontSize: 'var(--font-size-sm)', color: 'var(--color-danger)', marginTop: 'var(--space-sm)', marginBottom: 0 }}>
-                  {findMatchesError}
-                </p>
+                <div style={{ marginTop: 'var(--space-sm)' }}>
+                  <StatusBox tone="error">{findMatchesError}</StatusBox>
+                </div>
               )}
             </div>
           </aside>
         </div>
       </main>
     </>
+  )
+}
+
+// A boxed, bold status line for upload/delete feedback - plain unboxed text
+// for a success/error message was easy to miss against the rest of the
+// page, especially the error text, which looked like any other paragraph.
+function StatusBox({ tone, children }) {
+  const toneStyle = {
+    success: { border: '1px solid var(--color-primary)', color: 'var(--color-primary)' },
+    error: { border: '1px solid var(--color-danger)', color: 'var(--color-danger)' },
+    neutral: { border: '1px solid var(--color-border)', color: 'var(--color-text-muted)' },
+  }[tone]
+
+  return (
+    <p
+      style={{
+        fontSize: 'var(--font-size-sm)',
+        fontWeight: 700,
+        marginBottom: 'var(--space-md)',
+        padding: '10px 12px',
+        borderRadius: 'var(--radius-sm)',
+        backgroundColor: 'var(--color-bg-subtle)',
+        ...toneStyle,
+      }}
+    >
+      {children}
+    </p>
   )
 }
 

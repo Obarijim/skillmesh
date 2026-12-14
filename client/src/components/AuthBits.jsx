@@ -1,6 +1,35 @@
 import { useState } from 'react'
 
 export function OAuthButton({ label, href, onClick }) {
+  // Tracks whether this click is actually going through, so the circle can
+  // visibly turn green before the page navigates away - previously it
+  // stayed white/neutral forever, which is why users couldn't tell their
+  // click had registered at all.
+  const [clicked, setClicked] = useState(false)
+
+  function handleClick(e) {
+    if (onClick) onClick(e)
+    // The caller (e.g. SignUp's terms-of-use check) may have blocked this
+    // click by calling preventDefault() itself - respect that and stop
+    // here, same as before this change.
+    if (e.defaultPrevented) return
+    if (!href) {
+      setClicked(true)
+      return
+    }
+    // Let a modified click (open in new tab, etc.) behave normally rather
+    // than forcing the delayed same-tab navigation below.
+    if (e.button !== 0 || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return
+
+    e.preventDefault()
+    setClicked(true)
+    // Long enough for the green flash to actually be visible, short enough
+    // that it doesn't feel like a delay before leaving for Google.
+    window.setTimeout(() => {
+      window.location.href = href
+    }, 150)
+  }
+
   const style = {
     width: '100%',
     display: 'flex',
@@ -22,15 +51,16 @@ export function OAuthButton({ label, href, onClick }) {
         width: 18,
         height: 18,
         borderRadius: '50%',
-        backgroundColor: 'var(--color-bg-subtle)',
-        border: '1px solid var(--color-border)',
+        backgroundColor: clicked ? 'var(--color-primary)' : 'var(--color-bg-subtle)',
+        border: `1px solid ${clicked ? 'var(--color-primary)' : 'var(--color-border)'}`,
+        transition: 'background-color 0.15s ease, border-color 0.15s ease',
       }}
     />
   )
   return href ? (
-    <a href={href} onClick={onClick} style={style}>{dot}{label}</a>
+    <a href={href} onClick={handleClick} style={style}>{dot}{label}</a>
   ) : (
-    <button type="button" onClick={onClick} style={style}>{dot}{label}</button>
+    <button type="button" onClick={handleClick} style={style}>{dot}{label}</button>
   )
 }
 

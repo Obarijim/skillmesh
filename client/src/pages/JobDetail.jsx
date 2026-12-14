@@ -1,8 +1,51 @@
-import { useEffect, useState } from 'react'
+import { Fragment, useEffect, useState } from 'react'
 import { useParams, Link } from 'react-router-dom'
 import Navbar from '../components/Navbar'
 import { getJobDetail, getMatches, saveJob, unsaveJob } from '../api'
 
+// Common section-header words/phrases seen in real JSearch postings
+// ("Responsibilities:", "What you'll do:", "Nice to have:", ...). Used only
+// as a last-resort reflow for descriptions that have no real paragraph
+// breaks left in them at all (see reflowDescription below).
+const SECTION_HEADER_RE =
+  /\b(Responsibilities|What you.?ll do|What you will do|Requirements|Qualifications|Preferred Qualifications|Minimum Qualifications|Nice to have|Nice-to-have|Benefits|Who you are|About you|About the role|Skills|Status)\s*:/gi
+
+// Turns a job's raw description into an array of paragraph strings.
+//
+// Postings loaded before this fix shipped had every line break stripped at
+// load time (the backend's old clean_description() collapsed ALL
+// whitespace, including real newlines, into single spaces) - that's the
+// actual cause of the squeezed, run-on text. load_jobs.py has been fixed
+// to stop doing that for anything loaded from here on, but it can't
+// retroactively recover line breaks that were already thrown away for
+// postings already in the database.
+//
+// For a description that already has real paragraph breaks (\n\n), this
+// just honors them. For one that doesn't (the legacy, already-flattened
+// case), it falls back to inserting a paragraph break before common
+// section-header words as a best-effort reflow - this cannot recreate the
+// posting's actual original structure (that information is gone), but
+// reads far better than one undifferentiated block of text.
+function reflowDescription(raw) {
+  if (!raw) return []
+  let text = raw.replace(/\r\n/g, '\n').replace(/\r/g, '\n')
+  if (!text.includes('\n\n')) {
+    text = text.replace(SECTION_HEADER_RE, '\n\n$&')
+  }
+  return text
+    .split(/\n{2,}/)
+    .map((para) => para.trim())
+    .filter(Boolean)
+}
+
+// Screen 06 — Job detail, "why this matched you"
+//
+// The old per-skill similarity table (with invented 0.00-1.00 "sim" values)
+// is gone - the backend only returns required_skills, nice_to_have_skills,
+// and missing_skills, not a per-skill similarity number, so showing one
+// would mean making it up. Same for the fixed "Keyword 57%" comparison box
+// and the fake "Internship / Students welcome / Posted 3 days ago" pills -
+// none of that is stored anywhere, so it's dropped rather than faked.
 const SIDEBAR_PAGE_SIZE = 10
 
 function JobDetail() {
@@ -10,8 +53,14 @@ function JobDetail() {
   const [job, setJob] = useState(null)
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState(null)
-  const [sidebarMatches, setSidebarMatches] = useState(null)
+  const [sidebarMatches, setSidebarMatches] = useState(null) // null = loading, or no CV
   const [sidebarPage, setSidebarPage] = useState(1)
+  // Hover state for the Apply/Save buttons - declared up here with every
+  // other hook, not after the loading/error early returns below, since
+  // conditionally skipping a hook on some renders but not others is what
+  // trips React's "rendered fewer hooks than expected" error.
+  const [applyHovered, setApplyHovered] = useState(false)
+  const [saveHovered, setSaveHovered] = useState(false)
 
   useEffect(() => {
     let cancelled = false
@@ -195,12 +244,21 @@ function JobDetail() {
                 borderRadius: 'var(--radius)',
                 padding: 'var(--space-lg)',
                 marginBottom: 'var(--space-lg)',
-                whiteSpace: 'pre-wrap',
                 fontSize: 'var(--font-size-sm)',
-                color: 'var(--color-text-muted)',
+                lineHeight: 1.65,
+                color: 'var(--color-text)',
               }}
             >
-              {job.description}
+              {reflowDescription(job.description).map((paragraph, i) => (
+                <p key={i} style={{ margin: i === 0 ? 0 : '14px 0 0' }}>
+                  {paragraph.split('\n').map((line, j, arr) => (
+                    <Fragment key={j}>
+                      {line}
+                      {j < arr.length - 1 && <br />}
+                    </Fragment>
+                  ))}
+                </p>
+              ))}
             </div>
           )}
 
@@ -251,6 +309,8 @@ function JobDetail() {
                   href={job.apply_link}
                   target="_blank"
                   rel="noopener noreferrer"
+                  onMouseEnter={() => setApplyHovered(true)}
+                  onMouseLeave={() => setApplyHovered(false)}
                   style={{
                     backgroundColor: 'var(--color-primary)',
                     color: 'white',
@@ -260,11 +320,20 @@ function JobDetail() {
                     fontWeight: 600,
                     textDecoration: 'none',
                     display: 'inline-block',
+                    cursor: 'pointer',
+                    filter: applyHovered ? 'brightness(0.9)' : 'none',
+                    boxShadow: applyHovered ? '0 2px 6px rgba(0, 0, 0, 0.18)' : 'none',
+                    transition: 'filter 0.15s ease, box-shadow 0.15s ease',
                   }}
                 >
                   Apply
                 </a>
               ) : (
+                // Postings land here only while they're still waiting on a
+                // cleanup pass (see scripts/remove_jobs_without_apply_link.py)
+                // or a fresh load - GET /api/matches no longer returns any
+                // job with no apply_link at all, so this should only ever
+                // be reachable via an old bookmark/direct link.
                 <button
                   disabled
                   title="No apply link was stored for this posting"
@@ -283,17 +352,26 @@ function JobDetail() {
               )}
               <button
                 onClick={handleToggleSave}
+                onMouseEnter={() => setSaveHovered(true)}
+                onMouseLeave={() => setSaveHovered(false)}
                 style={{
-                  backgroundColor: job.is_saved ? 'var(--color-primary)' : 'var(--color-bg)',
-                  border: '1px solid var(--color-border)',
-                  color: job.is_saved ? 'white' : 'var(--color-text-muted)',
+                  backgroundColor: job.is_saved
+                    ? 'var(--color-bg)'
+                    : 'var(--color-info, #2563eb)',
+                  border: job.is_saved
+                    ? '1px solid var(--color-info, #2563eb)'
+                    : '1px solid var(--color-info, #2563eb)',
+                  color: job.is_saved ? 'var(--color-info, #2563eb)' : 'white',
                   padding: '10px 20px',
                   borderRadius: 'var(--radius-sm)',
-                  fontWeight: job.is_saved ? 600 : 400,
+                  fontWeight: 600,
                   cursor: 'pointer',
+                  filter: saveHovered ? 'brightness(0.92)' : 'none',
+                  boxShadow: saveHovered ? '0 2px 6px rgba(0, 0, 0, 0.18)' : 'none',
+                  transition: 'filter 0.15s ease, box-shadow 0.15s ease, background-color 0.15s ease',
                 }}
               >
-                {job.is_saved ? 'Saved' : 'Save'}
+                {job.is_saved ? 'Saved ✓' : 'Save'}
               </button>
             </div>
           </div>
@@ -313,32 +391,75 @@ function Pill({ text }) {
 
 function SkillGroup({ label, skills, missingSet, neutral }) {
   if (!skills || skills.length === 0) return null
+
+  // With no CV/match info at all, there's no basis to call anything
+  // "missing" - every skill just renders plainly, same as before.
+  const haveSkills = neutral ? skills : skills.filter((skill) => !missingSet.has(skill))
+  const missingSkills = neutral ? [] : skills.filter((skill) => missingSet.has(skill))
+
   return (
     <div style={{ margin: '12px 0' }}>
       <div className="label-mono" style={{ color: 'var(--color-text-muted)', marginBottom: 6 }}>
         {label}
       </div>
-      <div style={{ display: 'flex', flexWrap: 'wrap', gap: 'var(--space-sm)' }}>
-        {skills.map((skill) => {
-          const missing = !neutral && missingSet.has(skill)
-          return (
-            <span
-              key={skill}
-              style={{
-                padding: '2px 10px',
-                borderRadius: 999,
-                border: `1px solid ${missing || neutral ? 'var(--color-border)' : 'var(--color-primary)'}`,
-                color: missing ? 'var(--color-text-faint)' : 'var(--color-text)',
-                fontSize: 'var(--font-size-xs)',
-                textDecoration: missing ? 'line-through' : 'none',
-              }}
-            >
-              {skill}
-            </span>
-          )
-        })}
-      </div>
+      {haveSkills.length > 0 && (
+        <div style={{ display: 'flex', flexWrap: 'wrap', gap: 'var(--space-sm)' }}>
+          {haveSkills.map((skill) => (
+            <SkillPill key={skill} skill={skill} variant={neutral ? 'neutral' : 'have'} />
+          ))}
+        </div>
+      )}
+
+      {missingSkills.length > 0 && (
+        <div style={{ marginTop: 'var(--space-sm)' }}>
+          <div
+            className="label-mono"
+            style={{ color: 'var(--color-danger, #c0392b)', fontSize: 'var(--font-size-xs)', marginBottom: 6 }}
+          >
+            {label} you do not have
+          </div>
+          <div style={{ display: 'flex', flexWrap: 'wrap', gap: 'var(--space-sm)' }}>
+            {missingSkills.map((skill) => (
+              <SkillPill key={skill} skill={skill} variant="missing" />
+            ))}
+          </div>
+        </div>
+      )}
     </div>
+  )
+}
+
+function SkillPill({ skill, variant }) {
+  const variantStyle = {
+    have: {
+      backgroundColor: 'transparent',
+      border: '1px solid var(--color-primary)',
+      color: 'var(--color-text)',
+    },
+    missing: {
+      backgroundColor: 'var(--color-danger, #c0392b)',
+      border: '1px solid var(--color-danger, #c0392b)',
+      color: 'white',
+    },
+    neutral: {
+      backgroundColor: 'transparent',
+      border: '1px solid var(--color-border)',
+      color: 'var(--color-text)',
+    },
+  }[variant]
+
+  return (
+    <span
+      style={{
+        padding: '2px 10px',
+        borderRadius: 999,
+        fontSize: 'var(--font-size-xs)',
+        fontWeight: variant === 'missing' ? 600 : 400,
+        ...variantStyle,
+      }}
+    >
+      {skill}
+    </span>
   )
 }
 
