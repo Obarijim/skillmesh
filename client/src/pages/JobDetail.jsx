@@ -3,14 +3,34 @@ import { useParams, Link } from 'react-router-dom'
 import Navbar from '../components/Navbar'
 import { getJobDetail, getMatches, saveJob, unsaveJob } from '../api'
 
-// Common section-header words/phrases seen in real JSearch postings
-// ("Responsibilities:", "What you'll do:", "Nice to have:", ...). Used only
-// as a last-resort reflow for descriptions that have no real paragraph
-// breaks left in them at all (see reflowDescription below).
-const SECTION_HEADER_RE =
-  /\b(Responsibilities|What you.?ll do|What you will do|Requirements|Qualifications|Preferred Qualifications|Minimum Qualifications|Nice to have|Nice-to-have|Benefits|Who you are|About you|About the role|Skills|Status)\s*:/gi
+// Common section-header words/phrases seen in real JSearch postings. Split
+// into two groups: distinctive multi-word phrases ("Key job
+// responsibilities", "About the team"...) that are safe to treat as a
+// header wherever they appear, and generic single words ("Requirements",
+// "Skills"...) that are only trusted as a header when followed by a colon,
+// since those words can otherwise show up mid-sentence. Used both to reflow
+// legacy descriptions that lost their real paragraph breaks (see
+// reflowDescription below) and, at render time, to bold a line that turns
+// out to be exactly one of these phrases.
+const SECTION_HEADER_NO_COLON_RE =
+  /\b(?:Key job responsibilities|Job responsibilities|About the (?:team|role|job|company)|About (?:us|you)|What you.?ll do|What you will do|Who you are|Nice[- ]to[- ]have|Equal Employment Opportunity|Equal Opportunity Employer)\b/gi
+const SECTION_HEADER_WITH_COLON_RE =
+  /\b(?:Responsibilities|Requirements|Qualifications|Preferred Qualifications|Minimum Qualifications|Basic Qualifications|Benefits|Skills|Status|Compensation|Description)\s*:/gi
+// Matches a line that, once trimmed, IS one of the header phrases above
+// (nothing else on the line) - used at render time to bold it as a
+// sub-heading instead of folding it into the surrounding paragraph text.
+const HEADER_LINE_RE = new RegExp(
+  '^(?:Key job responsibilities|Job responsibilities|About the (?:team|role|job|company)|About (?:us|you)|' +
+    "What you.?ll do|What you will do|Who you are|Nice[- ]to[- ]have|Equal Employment Opportunity|" +
+    'Equal Opportunity Employer|Responsibilities|Requirements|Qualifications|Preferred Qualifications|' +
+    'Minimum Qualifications|Basic Qualifications|Benefits|Skills|Status|Compensation|Description)\\s*:?$',
+  'i'
+)
+// Bullet glyphs JSearch postings use for inline lists.
+const BULLET_CHARS_RE = /[•◦▪‣●]/
 
-// Turns a job's raw description into an array of paragraph strings.
+// Turns a job's raw description into an array of paragraph strings, each
+// itself possibly multi-line (a header line followed by bulleted items).
 //
 // Postings loaded before this fix shipped had every line break stripped at
 // load time (the backend's old clean_description() collapsed ALL
@@ -22,20 +42,91 @@ const SECTION_HEADER_RE =
 //
 // For a description that already has real paragraph breaks (\n\n), this
 // just honors them. For one that doesn't (the legacy, already-flattened
-// case), it falls back to inserting a paragraph break before common
-// section-header words as a best-effort reflow - this cannot recreate the
-// posting's actual original structure (that information is gone), but
-// reads far better than one undifferentiated block of text.
+// case), it falls back to inserting a line break before common
+// section-header words/phrases as a best-effort reflow - this cannot
+// recreate the posting's actual original structure (that information is
+// gone), but reads far better than one undifferentiated block of text.
+// Separately (and regardless of the legacy/new split above), any bullet
+// glyph embedded inline with no line break of its own - common in
+// JSearch's raw text even for otherwise well-formed postings - is put on
+// its own line so it can render as a real list item.
 function reflowDescription(raw) {
   if (!raw) return []
   let text = raw.replace(/\r\n/g, '\n').replace(/\r/g, '\n')
+  // Drop a redundant leading "DESCRIPTION" label some sources prepend -
+  // the box this renders into already makes clear this is the description.
+  text = text.replace(/^\s*DESCRIPTION\b[:\s]*/i, '')
   if (!text.includes('\n\n')) {
-    text = text.replace(SECTION_HEADER_RE, '\n\n$&')
+    // $& followed by its own \n puts the header phrase on its own line
+    // rather than leaving it glued to whatever text came right after it.
+    text = text.replace(SECTION_HEADER_NO_COLON_RE, '\n\n$&\n')
+    text = text.replace(SECTION_HEADER_WITH_COLON_RE, '\n\n$&\n')
   }
+  text = text.replace(/[ \t]+([•◦▪‣●])/g, '$1') // drop space(s) before a bullet
+  text = text.replace(/(?<!\n)([•◦▪‣●])/g, '\n$1') // bullet not already at line start -> give it one
+  text = text.replace(/[•◦▪‣●][ \t]*/g, '• ') // normalize glyph + trailing space
   return text
     .split(/\n{2,}/)
     .map((para) => para.trim())
     .filter(Boolean)
+}
+
+// Renders one paragraph (itself one or more \n-joined lines) as a sequence
+// of blocks: a line that's exactly a known header phrase becomes a bold
+// sub-heading, a run of consecutive bullet lines becomes a real <ul>, and
+// any other run of lines becomes a <p> with <br/> between them - mirroring
+// how the posting would actually be laid out on the company's own site.
+function DescriptionBlock({ paragraph, first }) {
+  const lines = paragraph.split('\n').map((l) => l.trim()).filter(Boolean)
+  const blocks = []
+  let run = []
+  let runIsBullets = null
+  const flush = () => {
+    if (run.length === 0) return
+    if (runIsBullets) {
+      blocks.push(
+        <ul key={blocks.length} style={{ margin: '4px 0', paddingLeft: '1.25em' }}>
+          {run.map((line, j) => (
+            <li key={j} style={{ marginBottom: j < run.length - 1 ? 6 : 0 }}>
+              {line.replace(/^[•◦▪‣●]\s*/, '')}
+            </li>
+          ))}
+        </ul>
+      )
+    } else {
+      blocks.push(
+        <p key={blocks.length} style={{ margin: '4px 0' }}>
+          {run.map((line, j, arr) => (
+            <Fragment key={j}>
+              {line}
+              {j < arr.length - 1 && <br />}
+            </Fragment>
+          ))}
+        </p>
+      )
+    }
+    run = []
+  }
+
+  lines.forEach((line) => {
+    if (HEADER_LINE_RE.test(line)) {
+      flush()
+      blocks.push(
+        <p key={blocks.length} style={{ margin: blocks.length === 0 ? 0 : '14px 0 4px', fontWeight: 700 }}>
+          {line.replace(/:$/, '')}
+        </p>
+      )
+      runIsBullets = null
+      return
+    }
+    const isBullet = BULLET_CHARS_RE.test(line[0])
+    if (runIsBullets !== null && isBullet !== runIsBullets) flush()
+    runIsBullets = isBullet
+    run.push(line)
+  })
+  flush()
+
+  return <div style={{ margin: first ? 0 : '14px 0 0' }}>{blocks}</div>
 }
 
 // Screen 06 — Job detail, "why this matched you"
@@ -250,14 +341,7 @@ function JobDetail() {
               }}
             >
               {reflowDescription(job.description).map((paragraph, i) => (
-                <p key={i} style={{ margin: i === 0 ? 0 : '14px 0 0' }}>
-                  {paragraph.split('\n').map((line, j, arr) => (
-                    <Fragment key={j}>
-                      {line}
-                      {j < arr.length - 1 && <br />}
-                    </Fragment>
-                  ))}
-                </p>
+                <DescriptionBlock key={i} paragraph={paragraph} first={i === 0} />
               ))}
             </div>
           )}
@@ -300,7 +384,13 @@ function JobDetail() {
           </div>
 
           <div style={{ backgroundColor: 'var(--color-bg)', border: '1px solid var(--color-border)', borderRadius: 'var(--radius)', padding: 'var(--space-lg)' }}>
-            <SkillGroup label="Required" skills={job.required_skills} missingSet={missingSet} neutral={!job.match} />
+            <SkillGroup
+              label="Requirements"
+              haveLabel="Requirements you have"
+              skills={job.required_skills}
+              missingSet={missingSet}
+              neutral={!job.match}
+            />
             <SkillGroup label="Nice to have" skills={job.nice_to_have_skills} missingSet={missingSet} neutral={!job.match} />
 
             <div style={{ display: 'flex', gap: 'var(--space-md)', marginTop: 'var(--space-lg)', flexWrap: 'wrap' }}>
@@ -389,7 +479,7 @@ function Pill({ text }) {
   )
 }
 
-function SkillGroup({ label, skills, missingSet, neutral }) {
+function SkillGroup({ label, haveLabel, skills, missingSet, neutral }) {
   if (!skills || skills.length === 0) return null
 
   // With no CV/match info at all, there's no basis to call anything
@@ -400,7 +490,7 @@ function SkillGroup({ label, skills, missingSet, neutral }) {
   return (
     <div style={{ margin: '12px 0' }}>
       <div className="label-mono" style={{ color: 'var(--color-text-muted)', marginBottom: 6 }}>
-        {label}
+        {haveLabel || label}
       </div>
       {haveSkills.length > 0 && (
         <div style={{ display: 'flex', flexWrap: 'wrap', gap: 'var(--space-sm)' }}>

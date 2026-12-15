@@ -43,6 +43,32 @@
   --shadow-card: 0 1px 3px rgba(0, 0, 0, 0.06), 0 1px 2px rgba(0, 0, 0, 0.04);
 }
 
+/* Dark mode - same token names, overridden when <html> carries
+   data-theme="dark" (set by useTheme.js, both on initial load in main.jsx
+   and whenever the toggle in Navbar.jsx is clicked). Only color tokens
+   change here; spacing, radius and typography stay identical in both
+   themes since those aren't theme-dependent. */
+:root[data-theme='dark'] {
+  --color-primary: #2DAF9D;
+  --color-primary-dark: #22897A;
+  --color-primary-bg: #163430;
+
+  --color-text: #F3F4F2;
+  --color-text-muted: #A6ACA9;
+  --color-text-faint: #787E7B;
+  --color-bg: #1C1F1E;
+  --color-bg-page: #121413;
+  --color-bg-subtle: #242827;
+  --color-border: #343937;
+
+  --color-warning-bg: #3A2F1F;
+  --color-warning-text: #D8B37C;
+  --color-danger: #D9867A;
+  --color-danger-bg: #3A2420;
+
+  --shadow-card: 0 1px 3px rgba(0, 0, 0, 0.45), 0 1px 2px rgba(0, 0, 0, 0.35);
+}
+
 * {
   box-sizing: border-box;
 }
@@ -52,6 +78,7 @@ body {
   color: var(--color-text);
   background: var(--color-bg-page);
   margin: 0;
+  transition: background-color 0.2s ease, color 0.2s ease;
 }
 
 .label-mono {
