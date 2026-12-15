@@ -10,12 +10,15 @@ import { useEffect, useState } from 'react'
 
 const STORAGE_KEY = 'skillmesh-theme'
 
+// Always starts on light unless the person has explicitly clicked the
+// toggle before (and it's remembered in localStorage from then on) - no
+// auto-switching based on the visitor's OS/browser dark-mode setting, so
+// the site never looks dark to someone who never touched the toggle.
 export function getInitialTheme() {
   if (typeof window === 'undefined') return 'light'
   const stored = window.localStorage.getItem(STORAGE_KEY)
   if (stored === 'light' || stored === 'dark') return stored
-  const prefersDark = window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches
-  return prefersDark ? 'dark' : 'light'
+  return 'light'
 }
 
 export function applyTheme(theme) {

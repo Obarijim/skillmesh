@@ -112,7 +112,10 @@ function DescriptionBlock({ paragraph, first }) {
     if (HEADER_LINE_RE.test(line)) {
       flush()
       blocks.push(
-        <p key={blocks.length} style={{ margin: blocks.length === 0 ? 0 : '14px 0 4px', fontWeight: 700 }}>
+        <p
+          key={blocks.length}
+          style={{ margin: blocks.length === 0 ? 0 : '16px 0 4px', fontWeight: 700, fontSize: 'var(--font-size-base)' }}
+        >
           {line.replace(/:$/, '')}
         </p>
       )

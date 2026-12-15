@@ -2,6 +2,7 @@ import { Link, useLocation } from 'react-router-dom'
 import { useEffect, useState } from 'react'
 import AccountMenu from './AccountMenu'
 import { getProfile } from '../api'
+import { useTheme } from '../useTheme'
 
 // Full navbar used by the Welcome page (logged out) and by every page once
 // the user is signed in. The Sign up and Log in pages do NOT use this —
@@ -92,6 +93,7 @@ function Navbar({ authed = false }) {
           <NavLink to="/profile">Profile</NavLink>
           <NavLink to="/matches">Matches</NavLink>
           <NavLink to="/saved">Saved</NavLink>
+          <ThemeToggle />
           <button
             onClick={() => setMenuOpen((open) => !open)}
             aria-label="Account menu"
@@ -120,6 +122,7 @@ function Navbar({ authed = false }) {
         </div>
       ) : (
         <div style={{ display: 'flex', alignItems: 'center', gap: 'var(--space-lg)' }}>
+          <ThemeToggle />
           <Link to="/login" style={{ color: 'var(--color-text)', textDecoration: 'none' }}>
             Log in
           </Link>
@@ -141,6 +144,62 @@ function Navbar({ authed = false }) {
         </div>
       )}
     </nav>
+  )
+}
+
+// Dark/light toggle - shows the icon for the mode you'd SWITCH TO (a moon
+// while in light mode, inviting you to go dark; a sun while in dark mode),
+// which is the convention most sites use.
+function ThemeToggle() {
+  const [theme, toggleTheme] = useTheme()
+  const isDark = theme === 'dark'
+
+  return (
+    <button
+      type="button"
+      onClick={toggleTheme}
+      aria-label={isDark ? 'Switch to light mode' : 'Switch to dark mode'}
+      title={isDark ? 'Switch to light mode' : 'Switch to dark mode'}
+      style={{
+        width: 32,
+        height: 32,
+        borderRadius: '50%',
+        border: '1px solid var(--color-border)',
+        backgroundColor: 'var(--color-bg-subtle)',
+        color: 'var(--color-text)',
+        display: 'flex',
+        alignItems: 'center',
+        justifyContent: 'center',
+        cursor: 'pointer',
+        padding: 0,
+      }}
+    >
+      {isDark ? <SunIcon /> : <MoonIcon />}
+    </button>
+  )
+}
+
+function SunIcon() {
+  return (
+    <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+      <circle cx="12" cy="12" r="4" />
+      <line x1="12" y1="2" x2="12" y2="4" />
+      <line x1="12" y1="20" x2="12" y2="22" />
+      <line x1="4.22" y1="4.22" x2="5.64" y2="5.64" />
+      <line x1="18.36" y1="18.36" x2="19.78" y2="19.78" />
+      <line x1="2" y1="12" x2="4" y2="12" />
+      <line x1="20" y1="12" x2="22" y2="12" />
+      <line x1="4.22" y1="19.78" x2="5.64" y2="18.36" />
+      <line x1="18.36" y1="5.64" x2="19.78" y2="4.22" />
+    </svg>
+  )
+}
+
+function MoonIcon() {
+  return (
+    <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+      <path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z" />
+    </svg>
   )
 }
 
